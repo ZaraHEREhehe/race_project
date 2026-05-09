@@ -16,6 +16,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import joblib
+import sys
+sys.path.append('..')
+from src.inference import OHEDistractorRanker
+
 
 # Make sure the src/ folder is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
