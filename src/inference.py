@@ -19,7 +19,76 @@ import joblib
 from collections import Counter
 from sklearn.metrics.pairwise import cosine_similarity
 
+# Add this after the imports (around line 20-30)
 
+# ═══════════════════════════════════════════════════════
+#  OHEDistractorRanker CLASS (Required for loading models)
+# ═══════════════════════════════════════════════════════
+
+class OHEDistractorRanker:
+    """Ranks candidate distractor phrases from the passage using OHE vectors"""
+    
+    def __init__(self, vocab_size: int = 3000):
+        self.vectorizer = None
+        self.vocab_size = vocab_size
+        self._fitted = False
+    
+    def generate_distractors(self, article: str, question: str, 
+                              correct_answer: str, n: int = 3) -> list:
+        """Return top-n distractor candidates."""
+        import re
+        from collections import Counter
+        from sklearn.metrics.pairwise import cosine_similarity
+        
+        STOP_WORDS = {
+            "a","an","the","is","was","were","are","be","been","being",
+            "have","has","had","do","does","did","will","would","could",
+            "should","may","might","shall","can","and","but","or","nor",
+            "for","so","yet","if","then","than","that","this","these",
+            "those","i","you","he","she","it","we","they","me","him",
+            "her","us","them","my","your","his","its","our","their",
+        }
+        
+        def clean_text(text):
+            text = text.lower()
+            text = re.sub(r"[^a-z0-9\s]", " ", text)
+            return re.sub(r"\s+", " ", text).strip()
+        
+        def tokenize(text):
+            return [w for w in clean_text(text).split() if w not in STOP_WORDS]
+        
+        if self.vectorizer is None:
+            answer_words = set(tokenize(correct_answer))
+            freq = Counter(tokenize(article))
+            return [w for w, _ in freq.most_common(30) 
+                   if w not in answer_words and len(w) > 3][:n]
+        
+        answer_words = set(tokenize(correct_answer))
+        freq = Counter(tokenize(article))
+        candidates = [w for w, cnt in freq.items() 
+                     if cnt >= 1 and w not in answer_words and len(w) > 2][:50]
+        
+        if len(candidates) < n:
+            return candidates
+        
+        ans_vec = self.vectorizer.transform([clean_text(correct_answer)])
+        cand_vecs = self.vectorizer.transform([clean_text(c) for c in candidates])
+        sims = cosine_similarity(cand_vecs, ans_vec).flatten()
+        
+        valid = (sims < 0.95) & (sims > 0.01)
+        if valid.sum() < n:
+            valid = np.ones(len(candidates), dtype=bool)
+        
+        ranked_idx = np.argsort(-sims * valid)
+        selected = []
+        for i in ranked_idx:
+            if valid[i] and candidates[i] not in selected:
+                selected.append(candidates[i])
+            if len(selected) == n:
+                break
+        
+        return selected[:n]
+    
 # ─────────────────────────────────────────────
 #  PATHS
 # ─────────────────────────────────────────────
@@ -57,7 +126,6 @@ def sentences(article: str) -> list:
 
 def truncate(text: str, max_words: int = 300) -> str:
     return " ".join(text.split()[:max_words])
-
 
 
 # ═══════════════════════════════════════════════════════
