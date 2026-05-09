@@ -1,0 +1,8 @@
+﻿*.pkl
+*.npz
+data/
+models/
+venv/
+__pycache__/
+*.pyc
+.DS_Store
