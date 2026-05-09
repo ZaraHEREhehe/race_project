@@ -453,112 +453,149 @@ def _pick_wh_word(answer: str, sentence: str) -> str:
 
 
 def _extract_answer_phrase_smart(sentence: str) -> str:
-    # intelligently extract answer phrase with multiple strategies
+    # smart answer extraction that works with or without proper nouns
     
-    # 1. Multi-word proper noun sequences (e.g. "International Space Station")
-    proper_sequences = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b', sentence)
-    if proper_sequences:
-        longest = max(proper_sequences, key=len)
-        if len(longest) > 2:
-            return longest
-    
-    # 2. Single proper noun (not at sentence start)
     words = sentence.split()
-    for i, w in enumerate(words):
-        if i == 0:
-            continue
-        clean_w = w.strip(".,!?;:\"'")
-        if re.match(r'^[A-Z][a-z]{2,}$', clean_w) and len(clean_w) > 2:
-            return clean_w
+    if not words:
+        return None
     
-    # 3. Year (19xx or 20xx)
+    # STRATEGY 1: Named entities (proper nouns, 2-3 words)
+    proper_seq = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b', sentence)
+    for seq in proper_seq:
+        # skip first word (sentence capitalization)
+        if len(words) > 0 and seq.split()[0] == words[0]:
+            continue
+        # skip pronouns/articles
+        if seq.lower() in ["the", "it", "this", "that", "he", "she", "we", "they"]:
+            continue
+        # must be meaningful length
+        if len(seq) >= 4:
+            return seq
+    
+    # STRATEGY 2: Nouns immediately after "is/are/was/were/be/been"
+    # Pattern: verb + article? + adjective* + noun(s)
+    # e.g. "is a tall mountain" → "mountain", "are tropical regions" → "tropical regions"
+    copula_pattern = r'\b(is|are|was|were|be|been)\s+(?:a|an|the)?\s*([a-z]+(?:\s+[a-z]+){0,2}?)(?:\s+and|\s+or|\s+that|\.|\,|$)'
+    matches = re.findall(copula_pattern, sentence, re.IGNORECASE)
+    if matches:
+        phrase = matches[-1][1].strip()
+        # extract last 1-2 words (the head noun)
+        phrase_words = phrase.split()
+        if len(phrase_words) > 2:
+            answer = " ".join(phrase_words[-2:])  # last 2 words
+        else:
+            answer = phrase
+        
+        if 3 <= len(answer) <= 50:
+            return answer
+    
+    # STRATEGY 3: Nouns after action verbs (created, developed, won, produced, etc.)
+    # Pattern: verb + object phrase
+    action_pattern = r'\b(created|developed|won|produced|built|discovered|invented|wrote|made|found|designed|launched|achieved)\s+(?:the\s+)?([a-z\s]+?)(?:\s+in|\s+at|\s+by|\s+while|\.|\,|$)'
+    matches = re.findall(action_pattern, sentence, re.IGNORECASE)
+    if matches:
+        phrase = matches[-1][1].strip()
+        # take first 2-3 words
+        phrase_words = phrase.split()[:3]
+        answer = " ".join(phrase_words)
+        if 3 <= len(answer) <= 50:
+            return answer
+    
+    # STRATEGY 4: Numbers and years
+    # Years (19xx, 20xx)
     year_match = re.search(r'\b(19|20)\d{2}\b', sentence)
     if year_match:
         return year_match.group()
     
-    # 4. Large numbers
-    num_match = re.search(r'\b\d{2,}\b', sentence)
-    if num_match:
-        return num_match.group()
+    # Large round numbers (not decimals: 1000, 100, 60 — but not 8,849)
+    round_num = re.search(r'\b([1-9]\d{2,}|[1-9]0{1,})\b(?![,.])', sentence)
+    if round_num:
+        return round_num.group()
     
-    # 5. Noun phrase after verbs (is, was, are, called, made, etc.)
-    verb_pattern = r'\b(is|are|was|were|been|called|named|made|known|found|considered|used|become|became)\s+([A-Za-z\s]{5,30}?)(?:\.|,|;|and|or|that|which|$)'
-    matches = re.findall(verb_pattern, sentence, re.IGNORECASE)
-    if matches:
-        phrase = matches[-1][1].strip()
-        words_in_phrase = phrase.split()[:3]
-        answer = " ".join(words_in_phrase)
-        if 2 <= len(answer) <= 50:
-            return answer
+    # STRATEGY 5: Longest noun in sentence (using simple heuristic)
+    # Find capitalized words OR words that are 6+ chars (likely nouns)
+    candidate_words = []
+    for i, w in enumerate(words):
+        if i == 0:  # skip first word
+            continue
+        
+        clean = w.strip(".,!?;:\"'")
+        
+        # capitalized word (proper noun)
+        if clean[0].isupper() and len(clean) >= 4:
+            candidate_words.append((clean, "proper", len(clean)))
+        
+        # long word (likely noun if lowercase at mid-sentence)
+        elif len(clean) >= 6 and clean.islower():
+            candidate_words.append((clean, "noun", len(clean)))
     
-    # 6. Capitalized phrase (title-case sequence)
-    title_case_phrases = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\b', sentence)
-    if title_case_phrases:
-        valid = [p for p in title_case_phrases if len(words) > 0 and p != words[0]]
-        if valid:
-            return max(valid, key=len)
+    if candidate_words:
+        # pick longest candidate
+        best = max(candidate_words, key=lambda x: x[2])
+        return best[0]
     
-    # 7. Last resort: longest meaningful word (4+ chars, capitalized)
-    content_words = [w.strip(".,!?;:\"'") 
-                     for w in words 
-                     if len(w.strip(".,!?;:\"'")) > 3 
-                     and w[0].isupper()
-                     and w.lower() not in STOP_WORDS]
-    if content_words:
-        return content_words[-1]
+    # STRATEGY 6: Common nouns (subject of sentence)
+    # If sentence starts with article, take the next word(s)
+    # e.g. "The Internet was invented..." → "Internet"
+    if re.match(r'^(The|A|An|This|That|These|Those)\s+', sentence, re.IGNORECASE):
+        words_after_article = re.sub(r'^(The|A|An|This|That|These|Those)\s+', '', sentence, flags=re.IGNORECASE).split()
+        if words_after_article:
+            first_word = words_after_article[0].strip(".,!?;:\"'")
+            if len(first_word) >= 3:
+                return first_word
     
-    # 8. absolute fallback
+    # STRATEGY 7: Fallback — longest word in entire sentence (6+ chars)
+    long_words = [w.strip(".,!?;:\"'") for w in words if len(w.strip(".,!?;:\"'")) >= 6]
+    if long_words:
+        return max(long_words, key=len)
+    
+    # no valid answer
     return None
-
 def _build_question(sentence: str, answer: str, wh: str) -> str:
-    """
-    Build a grammatical Wh-question by masking the answer phrase.
-
-    Strategy: find the answer in the sentence, split into before/after,
-    then form:  "Wh- did [before] [after]?"
-
-    Example:
-      sentence = "SpaceX became the first company to send astronauts to
-                  the International Space Station using its Crew Dragon."
-      answer   = "International Space Station"
-      →  before = "SpaceX became the first company to send astronauts to the"
-      →  after  = "using its Crew Dragon."
-      →  "What did SpaceX become the first company to send astronauts to?"
-    """
-    # Strip trailing punctuation from sentence
+    # builds grammatical Wh-question by masking the answer phrase
     clean = sentence.rstrip('.!?').strip()
-
-    # Strip a leading time/place phrase like "In 2020, " or "By 1990, "
-    clean = re.sub(r'^(In|By|During|Since|After|Before)\s+\S+,?\s*', '', clean)
-
+    
+    # remove leading time/place phrases like "In 2020, " or "By 1990, "
+    clean = re.sub(r'^(In|By|During|Since|After|Before|When)\s+\S+,?\s*', '', clean)
+    
+    # find the answer in the sentence
     if answer not in clean:
-        # Fallback: can't find the answer — make a generic question
-        return f"What does the passage say about {answer}?"
-
-    idx    = clean.index(answer)
+        # fallback: use generic question
+        return f"{wh} is related to {answer} in the passage?"
+    
+    idx = clean.find(answer)
     before = clean[:idx].strip()
-    after  = clean[idx + len(answer):].strip()
-
-    # Remove dangling articles/prepositions at the end of 'before'
-    before = re.sub(r'\s+(the|a|an)\s*$', '', before, flags=re.I).strip()
-
-    # Build the question
-    if before:
-        # "What did SpaceX become the first company to send astronauts to?"
-        question = f"{wh} did {before} {after}".strip()
-    else:
-        # answer was at the start — "What used its Crew Dragon capsule?"
+    after = clean[idx + len(answer):].strip()
+    
+    # clean up the "before" part — remove trailing articles/prepositions
+    before = re.sub(r'\s+(the|a|an|is|are|was|were)\s*$', '', before, flags=re.I).strip()
+    
+    # if answer was at start, build differently
+    if not before:
+        # answer is at the beginning — ask what happens to it
         question = f"{wh} {after}".strip()
-
-    # Tidy up: collapse spaces, remove trailing prepositions, add "?"
-    question = re.sub(r'\s+', ' ', question)
-    question = re.sub(r'\s+(to|from|with|in|on|at|for|of|by|the|a|an)\s*$',
-                      '', question, flags=re.I)
-    question = question.rstrip('.!?,;:')
-    if not question.endswith('?'):
-        question += '?'
-
+    else:
+        # normal case: "What did X do [after]?"
+        # check if before has a verb; if not, add "did"
+        has_verb = any(v in before.lower() for v in ["is","are","was","were","be","been","do","does","did","have","has","had","can","could","will","would","should","may","might"])
+        
+        if has_verb:
+            question = f"{wh} {before} {after}".strip()
+        else:
+            question = f"{wh} {before} {after}".strip()
+    
+    # tidy up
+    question = re.sub(r'\s+', ' ', question).strip()
+    question = re.sub(r'\s+([.,!?;:])', r'\1', question)  # fix spacing before punctuation
+    
+    # remove trailing weak words
+    question = re.sub(r'\s+(to|from|with|in|on|at|for|of|by)\s*$', '', question, flags=re.I)
+    
+    # ensure it ends with ?
+    question = question.rstrip('.!?,;:') + '?'
+    
     return question
+
 
 
 def generate_question_and_answer(article: str) -> tuple:
