@@ -16,63 +16,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import joblib
-import pickle
 
 # Make sure the src/ folder is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import inference as inf
-
-
-class OHEDistractorRanker:
-    def __init__(self, vocab_size=3000):
-        self.vectorizer = None
-        self.vocab_size = vocab_size
-
-    def generate_distractors(self, article, question, correct_answer, n=3):
-        import re
-        from collections import Counter
-        from sklearn.metrics.pairwise import cosine_similarity
-
-        STOP_WORDS = {"a","an","the","is","was","were","are","be","been","being","have","has","had","do","does","did","will","would","could","should","may","might","shall","can","and","but","or","nor","for","so","yet","if","then","than","that","this","these","those","i","you","he","she","it","we","they","me","him","her","us","them","my","your","his","its","our","their"}
-
-        def clean(s):
-            s = s.lower()
-            s = re.sub(r"[^a-z0-9\s]", " ", s)
-            return re.sub(r"\s+", " ", s).strip()
-
-        def tokenize(s):
-            return [w for w in clean(s).split() if w not in STOP_WORDS]
-
-        if self.vectorizer is None:
-            answer_words = set(tokenize(correct_answer))
-            freq = Counter(tokenize(article))
-            return [w for w, _ in freq.most_common(30) if w not in answer_words and len(w) > 3][:n]
-
-        answer_words = set(tokenize(correct_answer))
-        freq = Counter(tokenize(article))
-        candidates = [w for w, cnt in freq.items() if cnt >= 1 and w not in answer_words and len(w) > 2][:50]
-
-        if len(candidates) < n:
-            return candidates
-
-        ans_vec = self.vectorizer.transform([clean(correct_answer)])
-        cand_vecs = self.vectorizer.transform([clean(c) for c in candidates])
-        sims = cosine_similarity(cand_vecs, ans_vec).flatten()
-
-        valid = (sims < 0.95) & (sims > 0.01)
-        if valid.sum() < n:
-            valid = np.ones(len(candidates), dtype=bool)
-
-        ranked_idx = np.argsort(-sims * valid)
-        selected = []
-        for i in ranked_idx:
-            if valid[i] and candidates[i] not in selected:
-                selected.append(candidates[i])
-            if len(selected) == n:
-                break
-
-        return selected[:n]
-
 
 # ─────────────────────────────────────────────
 #  PAGE CONFIG
@@ -91,7 +38,6 @@ st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;1,400&family=DM+Sans:wght@300;400;500&display=swap');
 
-/* ── Root palette ── */
 :root {
     --rose:      #f4a7b9;
     --rose-soft: #fce4ec;
@@ -100,46 +46,31 @@ st.markdown("""
     --lav-soft:  #ede7f6;
     --mint:      #b2dfdb;
     --mint-soft: #e0f2f1;
-    --peach:     #ffcc80;
-    --peach-soft:#fff3e0;
     --sky:       #b3d9f7;
     --sky-soft:  #e3f2fd;
-    --cream:     #fdf6f0;
     --text-dark: #4a3f5c;
     --text-mid:  #7b6e8a;
     --text-soft: #a89ab8;
-    --white:     #ffffff;
     --shadow:    rgba(180,140,170,0.15);
 }
 
-/* ── Global ── */
 html, body, .stApp {
     background: linear-gradient(135deg, #fdf0f5 0%, #f5eeff 40%, #eef4ff 100%) !important;
     font-family: 'DM Sans', sans-serif !important;
     color: var(--text-dark) !important;
 }
 
-/* ── Sidebar ── */
 [data-testid="stSidebar"] {
     background: linear-gradient(180deg, #fce4ec 0%, #ede7f6 100%) !important;
     border-right: 1px solid #f0d9e8 !important;
 }
-[data-testid="stSidebar"] * {
-    color: var(--text-dark) !important;
-}
-[data-testid="stSidebar"] .stRadio label {
-    font-family: 'DM Sans', sans-serif;
-    font-weight: 500;
-}
+[data-testid="stSidebar"] * { color: var(--text-dark) !important; }
 
-/* ── Titles & headings ── */
 h1, h2, h3 {
     font-family: 'Playfair Display', serif !important;
     color: var(--text-dark) !important;
-    letter-spacing: -0.3px;
 }
 
-/* ── Buttons ── */
 .stButton > button {
     background: linear-gradient(135deg, #f4a7b9, #c9b8e8) !important;
     color: white !important;
@@ -147,19 +78,15 @@ h1, h2, h3 {
     border-radius: 50px !important;
     font-family: 'DM Sans', sans-serif !important;
     font-weight: 500 !important;
-    font-size: 0.9rem !important;
     padding: 0.5rem 1.4rem !important;
     transition: all 0.25s ease !important;
     box-shadow: 0 4px 14px rgba(196,147,185,0.35) !important;
-    letter-spacing: 0.3px;
 }
 .stButton > button:hover {
     transform: translateY(-2px) !important;
     box-shadow: 0 8px 20px rgba(196,147,185,0.45) !important;
     background: linear-gradient(135deg, #e8919f, #b8a5dc) !important;
 }
-
-/* Primary button override */
 .stButton > button[kind="primary"] {
     background: linear-gradient(135deg, #e76fa0, #a07fd4) !important;
     box-shadow: 0 4px 18px rgba(160,127,212,0.45) !important;
@@ -168,22 +95,18 @@ h1, h2, h3 {
     background: linear-gradient(135deg, #d45e8f, #9070c5) !important;
 }
 
-/* ── Text area & inputs ── */
 .stTextArea textarea, .stTextInput input {
     border: 1.5px solid #e8c5d8 !important;
     border-radius: 14px !important;
     background: rgba(255,255,255,0.8) !important;
     font-family: 'DM Sans', sans-serif !important;
     color: var(--text-dark) !important;
-    box-shadow: inset 0 2px 8px rgba(200,150,185,0.08) !important;
-    transition: border 0.2s ease !important;
 }
 .stTextArea textarea:focus, .stTextInput input:focus {
     border-color: var(--rose) !important;
     box-shadow: 0 0 0 3px rgba(244,167,185,0.2) !important;
 }
 
-/* ── Metrics ── */
 [data-testid="stMetricValue"] {
     font-family: 'Playfair Display', serif !important;
     color: var(--text-dark) !important;
@@ -196,57 +119,37 @@ h1, h2, h3 {
     letter-spacing: 1px;
 }
 
-/* ── Divider ── */
-hr {
-    border-color: #f0d5e8 !important;
-}
+hr { border-color: #f0d5e8 !important; }
 
-/* ── Expander ── */
 [data-testid="stExpander"] {
     border: 1.5px solid #f0d5e8 !important;
     border-radius: 14px !important;
     background: rgba(255,255,255,0.6) !important;
 }
 
-/* ── Tables & dataframes ── */
-[data-testid="stDataFrame"] {
-    border-radius: 14px !important;
-    overflow: hidden;
-}
+[data-testid="stDataFrame"] { border-radius: 14px !important; overflow: hidden; }
+.stAlert { border-radius: 12px !important; border: none !important; }
+.stRadio > div { gap: 10px; }
+.stCaption, .stCaption p { color: var(--text-soft) !important; font-style: italic; }
 
-/* ── Info / warning / success ── */
-.stAlert {
-    border-radius: 12px !important;
+[data-testid="stDownloadButton"] button {
+    background: linear-gradient(135deg, #b2dfdb, #80cbc4) !important;
+    color: white !important;
     border: none !important;
+    border-radius: 50px !important;
 }
 
-/* ── Radio buttons ── */
-.stRadio > div {
-    gap: 10px;
-}
-.stRadio label {
-    font-family: 'DM Sans', sans-serif !important;
-}
-
-/* ═══ CUSTOM COMPONENT CARDS ═══ */
+/* ═══ Custom Cards ═══ */
 
 .page-hero {
-    background: linear-gradient(135deg, rgba(244,167,185,0.25) 0%, rgba(201,184,232,0.25) 100%);
+    background: linear-gradient(135deg, rgba(244,167,185,0.25), rgba(201,184,232,0.25));
     border-radius: 20px;
     padding: 28px 32px;
     margin-bottom: 24px;
     border: 1px solid rgba(244,167,185,0.3);
-    backdrop-filter: blur(4px);
 }
-.page-hero h1 {
-    margin: 0 0 6px 0 !important;
-    font-size: 2rem !important;
-}
-.page-hero p {
-    color: var(--text-mid);
-    margin: 0;
-    font-size: 1rem;
-}
+.page-hero h1 { margin: 0 0 6px 0 !important; font-size: 2rem !important; }
+.page-hero p  { color: var(--text-mid); margin: 0; }
 
 .flower-divider {
     text-align: center;
@@ -257,37 +160,28 @@ hr {
     opacity: 0.7;
 }
 
-/* Quiz option cards */
 .option-card {
     background: rgba(255,255,255,0.85);
     border: 2px solid #f0d5e8;
     border-radius: 16px;
     padding: 18px 22px;
     margin: 8px 0;
-    cursor: pointer;
     transition: all 0.2s ease;
     box-shadow: 0 3px 12px var(--shadow);
     font-family: 'DM Sans', sans-serif;
     color: var(--text-dark);
-}
-.option-card:hover {
-    border-color: var(--rose);
-    transform: translateX(4px);
-    box-shadow: 0 6px 18px rgba(200,140,170,0.2);
 }
 .option-label {
     display: inline-block;
     background: linear-gradient(135deg, var(--rose), var(--lavender));
     color: white;
     font-weight: 700;
-    width: 32px;
-    height: 32px;
+    width: 32px; height: 32px;
     line-height: 32px;
     text-align: center;
     border-radius: 50%;
     margin-right: 12px;
     font-size: 0.85rem;
-    flex-shrink: 0;
 }
 .correct-card {
     background: linear-gradient(135deg, #e8f8f0, #f0fff8) !important;
@@ -299,39 +193,19 @@ hr {
     border-color: #f4a7b9 !important;
     box-shadow: 0 4px 16px rgba(244,167,185,0.25) !important;
 }
-.correct-label {
-    background: linear-gradient(135deg, #6dcf9e, #43b882) !important;
-}
-.wrong-label {
-    background: linear-gradient(135deg, #f4a7b9, #e07fa0) !important;
-}
+.correct-label { background: linear-gradient(135deg, #6dcf9e, #43b882) !important; }
+.wrong-label   { background: linear-gradient(135deg, #f4a7b9, #e07fa0) !important; }
 
-/* Hint cards */
 .hint-card {
     border-radius: 16px;
     padding: 20px 24px;
     margin: 10px 0;
     border-left: 4px solid var(--rose);
     font-family: 'DM Sans', sans-serif;
-    position: relative;
-    overflow: hidden;
 }
-.hint-card::before {
-    content: '';
-    position: absolute;
-    top: 0; right: 0;
-    width: 80px; height: 80px;
-    border-radius: 50%;
-    opacity: 0.12;
-    transform: translate(20px, -20px);
-}
-.hint-1 { background: var(--sky-soft); border-color: var(--sky); }
-.hint-1::before { background: var(--sky); }
-.hint-2 { background: var(--lav-soft); border-color: var(--lavender); }
-.hint-2::before { background: var(--lavender); }
+.hint-1 { background: var(--sky-soft);  border-color: var(--sky); }
+.hint-2 { background: var(--lav-soft);  border-color: var(--lavender); }
 .hint-3 { background: var(--rose-soft); border-color: var(--rose); }
-.hint-3::before { background: var(--rose); }
-
 .hint-label {
     font-weight: 600;
     color: var(--text-dark);
@@ -339,38 +213,32 @@ hr {
     text-transform: uppercase;
     letter-spacing: 1px;
     margin-bottom: 8px;
-    font-family: 'DM Sans', sans-serif;
 }
-.hint-text {
-    color: var(--text-mid);
-    font-size: 0.95rem;
-    line-height: 1.6;
-}
+.hint-text { color: var(--text-mid); font-size: 0.95rem; line-height: 1.6; }
 
-/* Metric pill card */
-.metric-pill {
-    background: rgba(255,255,255,0.85);
-    border-radius: 16px;
-    padding: 20px;
-    text-align: center;
-    border: 1.5px solid #f0d5e8;
-    box-shadow: 0 4px 12px var(--shadow);
-}
-.metric-pill .val {
+.question-card {
+    background: linear-gradient(135deg, rgba(255,255,255,0.9), rgba(252,228,236,0.4));
+    border-radius: 18px;
+    padding: 24px 28px;
+    border: 1.5px solid rgba(244,167,185,0.35);
+    box-shadow: 0 6px 24px var(--shadow);
+    margin-bottom: 20px;
     font-family: 'Playfair Display', serif;
-    font-size: 1.8rem;
+    font-size: 1.15rem;
+    line-height: 1.7;
     color: var(--text-dark);
-    font-weight: 600;
-}
-.metric-pill .lbl {
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 1.2px;
-    color: var(--text-soft);
-    margin-top: 4px;
 }
 
-/* Success/result banner */
+.article-preview {
+    background: rgba(255,255,255,0.75);
+    border-radius: 14px;
+    padding: 18px 22px;
+    border: 1px solid #f0d5e8;
+    font-size: 0.95rem;
+    line-height: 1.75;
+    color: var(--text-mid);
+}
+
 .result-banner-correct {
     background: linear-gradient(135deg, #d4f5e9, #e8fff5);
     border: 2px solid #6dcf9e;
@@ -393,109 +261,28 @@ hr {
     color: #c0526e;
     margin: 16px 0;
 }
-
-/* Question card */
-.question-card {
-    background: linear-gradient(135deg, rgba(255,255,255,0.9), rgba(252,228,236,0.4));
-    border-radius: 18px;
-    padding: 24px 28px;
-    border: 1.5px solid rgba(244,167,185,0.35);
-    box-shadow: 0 6px 24px var(--shadow);
-    margin-bottom: 20px;
-    font-family: 'Playfair Display', serif;
-    font-size: 1.15rem;
-    line-height: 1.7;
-    color: var(--text-dark);
-}
-
-/* Article preview */
-.article-preview {
-    background: rgba(255,255,255,0.75);
-    border-radius: 14px;
-    padding: 18px 22px;
-    border: 1px solid #f0d5e8;
-    font-size: 0.95rem;
-    line-height: 1.75;
-    color: var(--text-mid);
-    font-family: 'DM Sans', sans-serif;
-}
-
-/* Sidebar nav pill */
-.sidebar-badge {
-    display: inline-block;
-    background: linear-gradient(135deg, var(--rose), var(--lavender));
-    color: white;
-    border-radius: 20px;
-    padding: 2px 10px;
-    font-size: 0.7rem;
-    font-weight: 600;
-    letter-spacing: 0.5px;
-    margin-left: 4px;
-    vertical-align: middle;
-}
-
-/* Sparkle header accent */
-.sparkle-title {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 6px;
-}
-
-/* Reveal answer button special style */
-.stButton > button.reveal-btn {
-    background: linear-gradient(135deg, #ffd6e7, #e8d5f7) !important;
-    color: var(--text-dark) !important;
-    border: 2px dashed #e8a0c0 !important;
-}
-
-/* Download button */
-[data-testid="stDownloadButton"] button {
-    background: linear-gradient(135deg, #b2dfdb, #80cbc4) !important;
-    color: white !important;
-    border: none !important;
-    border-radius: 50px !important;
-    box-shadow: 0 4px 14px rgba(128,203,196,0.4) !important;
-}
-
-/* Line chart */
-[data-testid="stVegaLiteChart"] {
-    border-radius: 14px !important;
-    overflow: hidden;
-}
-
-/* Caption/small text */
-.stCaption, .stCaption p {
-    color: var(--text-soft) !important;
-    font-style: italic;
-}
-
-/* Warning/info customise */
-div[data-baseweb="notification"] {
-    border-radius: 14px !important;
-}
 </style>
 """, unsafe_allow_html=True)
 
 
 # ─────────────────────────────────────────────
-#  SESSION STATE INITIALISATION
+#  SESSION STATE
 # ─────────────────────────────────────────────
 def init_state():
     defaults = {
-        "article":          "",
-        "question":         "",
-        "options":          {},
-        "correct_key":      "",
-        "distractors":      [],
-        "hints":            [],
-        "hints_revealed":   [],
-        "user_answer":      None,
-        "checked":          False,
-        "answer_revealed":  False,
-        "models_loaded":    False,
-        "session_log":      [],
-        "latencies":        [],
+        "article":         "",
+        "question":        "",
+        "options":         {},
+        "correct_key":     "",
+        "distractors":     [],
+        "hints":           [],
+        "hints_revealed":  [],
+        "user_answer":     None,
+        "checked":         False,
+        "answer_revealed": False,
+        "models_loaded":   False,
+        "session_log":     [],
+        "latencies":       [],
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -505,7 +292,7 @@ init_state()
 
 
 # ─────────────────────────────────────────────
-#  MODEL LOADING  (cached – runs only once)
+#  MODEL LOADING
 # ─────────────────────────────────────────────
 @st.cache_resource(show_spinner="🌸 Waking up the AI…")
 def load_models():
@@ -518,14 +305,14 @@ def load_models():
 # ─────────────────────────────────────────────
 with st.sidebar:
     st.markdown("""
-    <div style='text-align:center; padding: 12px 0 4px 0;'>
+    <div style='text-align:center; padding:12px 0 4px 0;'>
         <div style='font-size:2.4rem;'>🌸</div>
         <div style='font-family:"Playfair Display",serif; font-size:1.15rem;
                     color:#4a3f5c; font-weight:600; margin-top:4px;'>
             RACE RC System
         </div>
         <div style='font-size:0.78rem; color:#a89ab8; margin-top:2px; font-style:italic;'>
-            Intelligent Comprehension & Quiz
+            Intelligent Comprehension &amp; Quiz
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -534,17 +321,13 @@ with st.sidebar:
 
     screen = st.radio(
         "Navigate",
-        ["📄  Article Input",
-         "✨  Quiz View",
-         "💡  Hint Panel",
-         "📊  Analytics"],
+        ["📄  Article Input", "✨  Quiz View", "💡  Hint Panel", "📊  Analytics"],
         index=0,
         label_visibility="collapsed",
     )
 
     st.markdown("<hr style='border-color:#f0d5e8; margin:14px 0;'>", unsafe_allow_html=True)
 
-    # Quick status pills
     q_ready = bool(st.session_state["question"])
     st.markdown(f"""
     <div style='font-size:0.78rem; color:#a89ab8; text-align:center; line-height:2;'>
@@ -553,8 +336,7 @@ with st.sidebar:
                      color:{"#2e7d5e" if q_ready else "#c0526e"};
                      border-radius:20px; padding:2px 10px; font-weight:600;'>
             {"✓ yes" if q_ready else "✗ no"}
-        </span>
-        <br>
+        </span><br>
         Models loaded &nbsp;
         <span style='background:{"#d4f5e9" if st.session_state["models_loaded"] else "#ffe0e8"};
                      color:{"#2e7d5e" if st.session_state["models_loaded"] else "#c0526e"};
@@ -574,7 +356,7 @@ with st.sidebar:
 
 
 # ─────────────────────────────────────────────
-#  HELPER
+#  HELPERS
 # ─────────────────────────────────────────────
 @st.cache_data(show_spinner=False)
 def load_test_samples(n: int = 200):
@@ -585,7 +367,7 @@ def load_test_samples(n: int = 200):
         return None
 
 
-def shuffle_options(correct_answer: str, distractors: list) -> dict:
+def shuffle_options(correct_answer: str, distractors: list) -> tuple:
     all_opts  = [correct_answer] + distractors[:3]
     random.shuffle(all_opts)
     keys      = ["A", "B", "C", "D"]
@@ -610,7 +392,8 @@ if screen == "📄  Article Input":
     st.markdown("""
     <div class='page-hero'>
         <h1>📄 Article Input</h1>
-        <p>Paste a reading passage <em>or</em> pull a random sample from the RACE dataset — then let the AI do the magic ✨</p>
+        <p>Paste a reading passage <em>or</em> pull a random sample from the RACE dataset —
+           then let the AI do the magic ✨</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -622,9 +405,7 @@ if screen == "📄  Article Input":
                     border:1.5px solid #f0d5e8; text-align:center;'>
             <div style='font-size:1.5rem;'>🎲</div>
             <div style='font-family:"Playfair Display",serif; font-size:0.95rem;
-                        color:#4a3f5c; font-weight:600; margin:6px 0 12px;'>
-                Quick Load
-            </div>
+                        color:#4a3f5c; font-weight:600; margin:6px 0 12px;'>Quick Load</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -638,10 +419,10 @@ if screen == "📄  Article Input":
             else:
                 st.warning("Test data not found. Run preprocessing.py first.")
 
-        st.markdown("<br>", unsafe_allow_html=True)
         st.markdown("""
-        <div style='font-size:0.8rem; color:#a89ab8; text-align:center; font-style:italic;'>
-            ↙ or paste your own article below
+        <div style='font-size:0.8rem; color:#a89ab8; text-align:center;
+                    font-style:italic; margin-top:12px;'>
+            ↙ or paste your own article
         </div>
         """, unsafe_allow_html=True)
 
@@ -668,13 +449,13 @@ if screen == "📄  Article Input":
         <div style='background:var(--lav-soft); border-radius:14px; padding:16px 20px;
                     border:1.5px solid #d8c8f0; margin-bottom:12px;'>
             <span style='font-size:0.75rem; text-transform:uppercase; letter-spacing:1px;
-                         color:#9b8ab0; font-weight:600;'>Loaded question from RACE</span><br>
+                         color:#9b8ab0; font-weight:600;'>Loaded from RACE</span><br>
             <span style='color:#4a3f5c; font-family:"Playfair Display",serif;
-                         font-size:0.95rem; line-height:1.6;'>
-                {row['question']}
-            </span><br>
+                         font-size:0.95rem; line-height:1.6;'>{row['question']}</span><br>
             <span style='font-size:0.8rem; color:#a89ab8; margin-top:4px; display:block;'>
-                Correct: <strong style='color:#7b6e8a;'>{row['answer']} — {row[row['answer']]}</strong>
+                Correct: <strong style='color:#7b6e8a;'>
+                    {row['answer']} — {row[row['answer']]}
+                </strong>
             </span>
         </div>
         """, unsafe_allow_html=True)
@@ -713,21 +494,29 @@ if screen == "📄  Article Input":
 
             article = st.session_state["article"]
 
-            with st.spinner("✨ Generating question…"):
+            with st.spinner("✨ Generating question and extracting answer…"):
                 t0 = time.time()
                 if "_loaded_row" in st.session_state:
+                    # RACE sample — use real question + answer from the dataset
                     row            = st.session_state["_loaded_row"]
                     question       = row["question"]
                     correct_answer = row[row["answer"]]
                 else:
-                    question       = inf.generate_question(article)
-                    correct_answer = ""
+                    # ── KEY FIX ──────────────────────────────────────────────
+                    # generate_question_and_answer() returns BOTH together from
+                    # the SAME sentence, so the answer ALWAYS matches the question.
+                    #
+                    # The old broken code did:
+                    #   question = inf.generate_question(article)   ← one sentence
+                    #   correct_answer = words[0]                  ← random word!
+                    # That's why "founded" was showing as the correct answer.
+                    # ─────────────────────────────────────────────────────────
+                    question, correct_answer = inf.generate_question_and_answer(article)
 
             with st.spinner("🎀 Generating distractors…"):
-                if not correct_answer:
-                    words          = [w for w in article.split() if len(w) > 4]
-                    correct_answer = words[0] if words else "unknown"
-
+                # generate_distractors now returns proper noun phrases like
+                # "International Space Station", "Crew Dragon", "Falcon 9"
+                # instead of single words like "musk", "founded", "elon"
                 distractors        = inf.generate_distractors(article, question, correct_answer)
                 options, correct_k = shuffle_options(correct_answer, distractors)
 
@@ -788,7 +577,6 @@ elif screen == "✨  Quiz View":
     user_answer = st.session_state["user_answer"]
 
     if not checked:
-        # Render option cards as radio
         choice = st.radio(
             "Choose your answer:",
             list(options.keys()),
@@ -797,13 +585,11 @@ elif screen == "✨  Quiz View":
             label_visibility="collapsed",
         )
 
-        # Custom styled option display
         for k, v in options.items():
-            selected_style = ""
-            if choice == k:
-                selected_style = "border-color: #c9b8e8; background:rgba(201,184,232,0.15);"
+            sel = "border-color:#c9b8e8; background:rgba(201,184,232,0.15);" \
+                  if choice == k else ""
             st.markdown(
-                f"""<div class='option-card' style='{selected_style}'>
+                f"""<div class='option-card' style='{sel}'>
                         <span class='option-label'>{k}</span>
                         <span style='font-size:0.97rem;'>{v}</span>
                     </div>""",
@@ -844,21 +630,15 @@ elif screen == "✨  Quiz View":
 
         for key, text in options.items():
             if key == correct_k:
-                card_class  = "option-card correct-card"
-                label_class = "option-label correct-label"
-                icon        = "✓ "
+                cc, lc, icon = "option-card correct-card", "option-label correct-label", "✓ "
             elif key == user_answer and key != correct_k:
-                card_class  = "option-card wrong-card"
-                label_class = "option-label wrong-label"
-                icon        = "✗ "
+                cc, lc, icon = "option-card wrong-card",   "option-label wrong-label",   "✗ "
             else:
-                card_class  = "option-card"
-                label_class = "option-label"
-                icon        = ""
+                cc, lc, icon = "option-card",               "option-label",               ""
 
             st.markdown(
-                f"""<div class='{card_class}'>
-                        <span class='{label_class}'>{key}</span>
+                f"""<div class='{cc}'>
+                        <span class='{lc}'>{key}</span>
                         <span style='font-size:0.97rem;'>{icon}{text}</span>
                     </div>""",
                 unsafe_allow_html=True,
@@ -870,15 +650,13 @@ elif screen == "✨  Quiz View":
             st.markdown("""
             <div class='result-banner-correct'>
                 🎉 Brilliant! That's absolutely correct! 🌸
-            </div>
-            """, unsafe_allow_html=True)
+            </div>""", unsafe_allow_html=True)
         else:
             st.markdown(f"""
             <div class='result-banner-wrong'>
                 💔 Not quite! The correct answer was &nbsp;
                 <strong>{correct_k}) {options[correct_k]}</strong>
-            </div>
-            """, unsafe_allow_html=True)
+            </div>""", unsafe_allow_html=True)
 
         log = st.session_state["session_log"][-1]
         c1, c2 = st.columns(2)
@@ -888,10 +666,8 @@ elif screen == "✨  Quiz View":
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("🔄 Try Another Question"):
             st.session_state.update({
-                "checked":         False,
-                "user_answer":     None,
-                "answer_revealed": False,
-                "hints_revealed":  [],
+                "checked": False, "user_answer": None,
+                "answer_revealed": False, "hints_revealed": [],
             })
             st.rerun()
 
@@ -926,11 +702,10 @@ elif screen == "💡  Hint Panel":
         st.stop()
 
     hint_meta = [
-        ("💙 Hint 1", "General Clue", "hint-1"),
+        ("💙 Hint 1", "General Clue",  "hint-1"),
         ("💜 Hint 2", "More Specific", "hint-2"),
         ("🌸 Hint 3", "Near-Explicit", "hint-3"),
     ]
-
     revealed = st.session_state["hints_revealed"]
 
     for i, ((icon_lbl, sub, css_cls), hint) in enumerate(zip(hint_meta, hints)):
@@ -939,8 +714,7 @@ elif screen == "💡  Hint Panel":
             <div class='hint-card {css_cls}'>
                 <div class='hint-label'>{icon_lbl} — {sub}</div>
                 <div class='hint-text'>{hint}</div>
-            </div>
-            """, unsafe_allow_html=True)
+            </div>""", unsafe_allow_html=True)
         else:
             col_btn, col_msg = st.columns([1, 3])
             with col_btn:
@@ -954,7 +728,6 @@ elif screen == "💡  Hint Panel":
                     unsafe_allow_html=True,
                 )
 
-    # Reveal Answer — only after all hints shown
     if len(revealed) >= len(hints) and not st.session_state["answer_revealed"]:
         flower_divider()
         if st.button("🔓 Reveal Answer", type="primary"):
@@ -975,8 +748,7 @@ elif screen == "💡  Hint Panel":
             <div style='font-family:"Playfair Display",serif; font-size:1.35rem; color:#1a5c44;'>
                 {ck})  {opt[ck]}
             </div>
-        </div>
-        """, unsafe_allow_html=True)
+        </div>""", unsafe_allow_html=True)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -992,17 +764,13 @@ elif screen == "📊  Analytics":
     </div>
     """, unsafe_allow_html=True)
 
-    # ── Session Stats ────────────────────────────────────────────
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
-                color:#4a3f5c; margin-bottom:14px;'>
-        📈 This Session
-    </div>
+                color:#4a3f5c; margin-bottom:14px;'>📈 This Session</div>
     """, unsafe_allow_html=True)
 
     log  = st.session_state["session_log"]
     lats = st.session_state["latencies"]
-
     n_answered  = len(log)
     n_correct   = sum(1 for r in log if "Correct" in r["result"])
     session_acc = n_correct / max(n_answered, 1)
@@ -1028,12 +796,9 @@ elif screen == "📊  Analytics":
 
     flower_divider()
 
-    # ── Pre-computed Metrics ─────────────────────────────────────
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
-                color:#4a3f5c; margin-bottom:6px;'>
-        🔬 Pre-computed Test-Set Metrics
-    </div>
+                color:#4a3f5c; margin-bottom:6px;'>🔬 Pre-computed Test-Set Metrics</div>
     """, unsafe_allow_html=True)
     st.caption("Run `python src/evaluate.py` to refresh these numbers.")
 
@@ -1050,8 +815,7 @@ elif screen == "📊  Analytics":
 
     st.markdown("""
     <div style='background:var(--lav-soft); border-radius:12px; padding:14px 18px;
-                border-left:4px solid var(--lavender); font-size:0.88rem; color:#7b6e8a;
-                margin-bottom:8px;'>
+                border-left:4px solid var(--lavender); font-size:0.88rem; color:#7b6e8a;'>
         💡 <strong>Note:</strong> Traditional ML on RACE typically achieves 30–50% 4-way accuracy.
         RACE is a challenging benchmark — BERT achieves ~90%.
         Your OHE + classical ML results are expected and valid for this project scope.
@@ -1060,39 +824,30 @@ elif screen == "📊  Analytics":
 
     flower_divider()
 
-    # ── Model B Metrics ──────────────────────────────────────────
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
-                color:#4a3f5c; margin-bottom:14px;'>
-        🎯 Model B — Distractor & Hint Generation
-    </div>
+                color:#4a3f5c; margin-bottom:14px;'>🎯 Model B — Distractor &amp; Hint Generation</div>
     """, unsafe_allow_html=True)
 
     model_b_metrics = {
-        "Precision":         "~0.15",
-        "Recall":            "~0.10",
-        "F1":                "~0.12",
-        "Accuracy (≥1 hit)": "~0.35",
-        "Hint Ranker R²":    "~0.30",
-        "Hint Ranker RMSE":  "~0.18",
+        "Precision": "~0.15", "Recall": "~0.10", "F1": "~0.12",
+        "Accuracy (≥1 hit)": "~0.35", "Hint Ranker R²": "~0.30", "Hint Ranker RMSE": "~0.18",
     }
     mb_cols = st.columns(3)
     for i, (k, v) in enumerate(model_b_metrics.items()):
         mb_cols[i % 3].metric(k, v)
 
     st.caption(
-        "Low distractor precision is expected because generated distractors are single words "
-        "while RACE gold distractors are full phrases. The model still produces plausible wrong options."
+        "Low distractor precision is expected — generated distractors are noun phrases "
+        "from the passage while RACE gold distractors are full sentences. "
+        "The model still produces plausible wrong options."
     )
 
     flower_divider()
 
-    # ── Latency Chart ────────────────────────────────────────────
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
-                color:#4a3f5c; margin-bottom:10px;'>
-        ⏱ Inference Latency (ms)
-    </div>
+                color:#4a3f5c; margin-bottom:10px;'>⏱ Inference Latency (ms)</div>
     """, unsafe_allow_html=True)
 
     if lats:

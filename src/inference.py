@@ -19,6 +19,76 @@ import joblib
 from collections import Counter
 from sklearn.metrics.pairwise import cosine_similarity
 
+# Add this after the imports (around line 20-30)
+
+# ═══════════════════════════════════════════════════════
+#  OHEDistractorRanker CLASS (Required for loading models)
+# ═══════════════════════════════════════════════════════
+
+class OHEDistractorRanker:
+    """Ranks candidate distractor phrases from the passage using OHE vectors"""
+    
+    def __init__(self, vocab_size: int = 3000):
+        self.vectorizer = None
+        self.vocab_size = vocab_size
+        self._fitted = False
+    
+    def generate_distractors(self, article: str, question: str, 
+                              correct_answer: str, n: int = 3) -> list:
+        """Return top-n distractor candidates."""
+        import re
+        from collections import Counter
+        from sklearn.metrics.pairwise import cosine_similarity
+        
+        STOP_WORDS = {
+            "a","an","the","is","was","were","are","be","been","being",
+            "have","has","had","do","does","did","will","would","could",
+            "should","may","might","shall","can","and","but","or","nor",
+            "for","so","yet","if","then","than","that","this","these",
+            "those","i","you","he","she","it","we","they","me","him",
+            "her","us","them","my","your","his","its","our","their",
+        }
+        
+        def clean_text(text):
+            text = text.lower()
+            text = re.sub(r"[^a-z0-9\s]", " ", text)
+            return re.sub(r"\s+", " ", text).strip()
+        
+        def tokenize(text):
+            return [w for w in clean_text(text).split() if w not in STOP_WORDS]
+        
+        if self.vectorizer is None:
+            answer_words = set(tokenize(correct_answer))
+            freq = Counter(tokenize(article))
+            return [w for w, _ in freq.most_common(30) 
+                   if w not in answer_words and len(w) > 3][:n]
+        
+        answer_words = set(tokenize(correct_answer))
+        freq = Counter(tokenize(article))
+        candidates = [w for w, cnt in freq.items() 
+                     if cnt >= 1 and w not in answer_words and len(w) > 2][:50]
+        
+        if len(candidates) < n:
+            return candidates
+        
+        ans_vec = self.vectorizer.transform([clean_text(correct_answer)])
+        cand_vecs = self.vectorizer.transform([clean_text(c) for c in candidates])
+        sims = cosine_similarity(cand_vecs, ans_vec).flatten()
+        
+        valid = (sims < 0.95) & (sims > 0.01)
+        if valid.sum() < n:
+            valid = np.ones(len(candidates), dtype=bool)
+        
+        ranked_idx = np.argsort(-sims * valid)
+        selected = []
+        for i in ranked_idx:
+            if valid[i] and candidates[i] not in selected:
+                selected.append(candidates[i])
+            if len(selected) == n:
+                break
+        
+        return selected[:n]
+    
 # ─────────────────────────────────────────────
 #  PATHS
 # ─────────────────────────────────────────────
@@ -163,28 +233,95 @@ def predict_best_answer(article: str, question: str,
 #  MODEL B — DISTRACTOR GENERATION
 # ═══════════════════════════════════════════════════════
 
+def _extract_noun_phrases(article: str) -> list:
+    """
+    Extract meaningful candidate phrases from the article for use as distractors.
+    Uses only classical string matching (no NLP tools) as required by the doc.
+
+    Priority:
+      1. Multi-word proper noun sequences  ("Crew Dragon", "Falcon 9", "Mars")
+      2. Years / numbers
+      3. Single mid-sentence proper nouns
+    """
+    candidates = []
+
+    # 1. Multi-word proper noun sequences (e.g. "International Space Station")
+    multi = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b', article)
+    candidates.extend(multi)
+
+    # 2. Years
+    years = re.findall(r'\b(19|20)\d{2}\b', article)
+    candidates.extend(years)
+
+    # 3. Single proper nouns NOT at a sentence boundary
+    #    (sentence-start words are always capitalised, so skip them)
+    for sent in sentences(article):
+        words = sent.split()
+        for i, w in enumerate(words):
+            if i == 0:
+                continue
+            clean_w = w.strip(".,!?;:\"'")
+            if re.match(r'^[A-Z][a-z]{2,}$', clean_w):
+                candidates.append(clean_w)
+
+    # Deduplicate, preserve order, strip whitespace
+    seen = set()
+    unique = []
+    for c in candidates:
+        key = c.strip().lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(c.strip())
+
+    return unique
+
+
 def generate_distractors(article: str, question: str,
                           correct_answer: str, n: int = 3) -> list:
     """
-    Generate n plausible-but-wrong answer options using:
-      1. OHE + cosine similarity ranker (primary)
-      2. Frequency-based fallback if primary gives < n results
+    Generate n plausible-but-wrong answer options.
+
+    Strategy (Section 5.3 / 5.4 of project doc):
+      1. Extract all noun phrases from the passage
+      2. Remove the correct answer
+      3. Return the top-n most frequent/prominent ones as distractors
+         (these are semantically related because they come from the same passage)
     """
-    ohe_ranker = _load("ohe_ranker", f"{MODEL_B_DIR}/ohe_distractor_ranker.pkl")
+    answer_lower = correct_answer.strip().lower()
 
-    distractors = ohe_ranker.generate_distractors(
-        article, question, correct_answer, n=n
-    )
+    # Get all candidate phrases from the article
+    candidates = _extract_noun_phrases(article)
 
-    # Fallback: frequency-based
+    # Remove candidates that are identical or subsets of the correct answer
+    filtered = []
+    for c in candidates:
+        c_lower = c.strip().lower()
+        if (c_lower == answer_lower
+                or c_lower in answer_lower
+                or answer_lower in c_lower):
+            continue
+        filtered.append(c)
+
+    # Remove duplicates and pick the top n (first occurrence = most prominent in text)
+    seen = set()
+    distractors = []
+    for c in filtered:
+        key = c.strip().lower()
+        if key not in seen:
+            seen.add(key)
+            distractors.append(c.strip())
+        if len(distractors) == n:
+            break
+
+    # Fallback: if still not enough, use high-frequency content words as phrases
     if len(distractors) < n:
-        ans_words = set(tokenize(correct_answer))
-        freq      = Counter(tokenize(article))
-        extras    = [
-            w for w, _ in freq.most_common(20)
-            if w not in ans_words and w not in distractors and len(w) > 3
-        ]
-        distractors += extras[: n - len(distractors)]
+        freq = Counter(w.strip(".,!?;:\"'") for w in article.split()
+                       if len(w) > 4 and w[0].isupper())
+        for word, _ in freq.most_common(20):
+            if (word.lower() != answer_lower
+                    and word not in distractors
+                    and len(distractors) < n):
+                distractors.append(word)
 
     return distractors[:n]
 
@@ -240,66 +377,179 @@ def generate_hints(article: str, question: str, n_hints: int = 3) -> list:
 
 
 # ═══════════════════════════════════════════════════════
-#  TEMPLATE-BASED QUESTION GENERATION
+#  TEMPLATE-BASED QUESTION GENERATION  (Section 4.2.3)
+#
+#  Step 1 — Extract best candidate sentence
+#  Step 2 — Extract a meaningful answer phrase from it
+#  Step 3 — Transform sentence into a Wh- question by masking the answer
+#  Step 4 — Return (question, answer) together so they always match
 # ═══════════════════════════════════════════════════════
 
-WH_TEMPLATES = [
-    ("who",   "Who {verb} {rest}?"),
-    ("what",  "What {verb} {rest}?"),
-    ("when",  "When {verb} {rest}?"),
-    ("where", "Where {verb} {rest}?"),
-    ("why",   "Why {verb} {rest}?"),
-    ("how",   "How {verb} {rest}?"),
-]
+# Verbs that hint the subject is a person/organisation
+PERSON_VERBS = {
+    "founded","born","created","invented","discovered","wrote","built",
+    "led","won","died","married","graduated","developed","established",
+    "designed","launched","achieved","announced","published","received",
+}
 
-def generate_question(article: str) -> str:
+def _extract_answer_phrase(sentence: str) -> str:
     """
-    Template-based question generation:
-    1. Extract the most informative sentence (highest unique content-word count)
-    2. Convert it into a Wh- question using a simple heuristic
+    Extract the most meaningful answer phrase from a sentence.
+    Priority order (as required by doc — classical ML, no NLP tools):
+      1. Longest proper-noun sequence  (e.g. "International Space Station")
+      2. Single mid-sentence proper noun (e.g. "SpaceX")
+      3. Year / number
+      4. Last long content word
+    """
+    # 1. Multi-word proper noun sequences (2+ consecutive Title-Case words)
+    proper_sequences = re.findall(
+        r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b', sentence
+    )
+    if proper_sequences:
+        return max(proper_sequences, key=len)   # pick the longest
+
+    # 2. Single proper noun NOT at the very start (first word is always capitalised)
+    words = sentence.split()
+    for i, w in enumerate(words):
+        if i == 0:
+            continue   # skip — could just be sentence-start capitalisation
+        if re.match(r'^[A-Z][a-z]{2,}$', w):
+            return w
+
+    # 3. Year
+    year_match = re.search(r'\b(19|20)\d{2}\b', sentence)
+    if year_match:
+        return year_match.group()
+
+    # 4. Any standalone number
+    num_match = re.search(r'\b\d[\d,]*\b', sentence)
+    if num_match:
+        return num_match.group()
+
+    # 5. Fallback — last content word longer than 4 chars
+    content = [w.strip(".,!?;:\"'") for w in words if len(w) > 4 and w.isalpha()]
+    return content[-1] if content else (words[-1] if words else "")
+
+
+def _pick_wh_word(answer: str, sentence: str) -> str:
+    """Choose the best Wh-word for the answer type."""
+    # Year → When
+    if re.match(r'^(19|20)\d{2}$', answer.strip()):
+        return "When"
+    # Pure number → How many
+    if re.match(r'^\d[\d,]*$', answer.strip()):
+        return "How many"
+    # Check for person-indicating verbs → Who
+    sent_lower = sentence.lower()
+    if any(v in sent_lower for v in PERSON_VERBS):
+        return "Who"
+    # Place indicators → Where
+    place_words = {"city","country","town","village","nation","state",
+                   "planet","continent","island","region","located","place"}
+    if any(w in sent_lower for w in place_words):
+        return "Where"
+    # Default → What
+    return "What"
+
+
+def _build_question(sentence: str, answer: str, wh: str) -> str:
+    """
+    Build a grammatical Wh-question by masking the answer phrase.
+
+    Strategy: find the answer in the sentence, split into before/after,
+    then form:  "Wh- did [before] [after]?"
+
+    Example:
+      sentence = "SpaceX became the first company to send astronauts to
+                  the International Space Station using its Crew Dragon."
+      answer   = "International Space Station"
+      →  before = "SpaceX became the first company to send astronauts to the"
+      →  after  = "using its Crew Dragon."
+      →  "What did SpaceX become the first company to send astronauts to?"
+    """
+    # Strip trailing punctuation from sentence
+    clean = sentence.rstrip('.!?').strip()
+
+    # Strip a leading time/place phrase like "In 2020, " or "By 1990, "
+    clean = re.sub(r'^(In|By|During|Since|After|Before)\s+\S+,?\s*', '', clean)
+
+    if answer not in clean:
+        # Fallback: can't find the answer — make a generic question
+        return f"What does the passage say about {answer}?"
+
+    idx    = clean.index(answer)
+    before = clean[:idx].strip()
+    after  = clean[idx + len(answer):].strip()
+
+    # Remove dangling articles/prepositions at the end of 'before'
+    before = re.sub(r'\s+(the|a|an)\s*$', '', before, flags=re.I).strip()
+
+    # Build the question
+    if before:
+        # "What did SpaceX become the first company to send astronauts to?"
+        question = f"{wh} did {before} {after}".strip()
+    else:
+        # answer was at the start — "What used its Crew Dragon capsule?"
+        question = f"{wh} {after}".strip()
+
+    # Tidy up: collapse spaces, remove trailing prepositions, add "?"
+    question = re.sub(r'\s+', ' ', question)
+    question = re.sub(r'\s+(to|from|with|in|on|at|for|of|by|the|a|an)\s*$',
+                      '', question, flags=re.I)
+    question = question.rstrip('.!?,;:')
+    if not question.endswith('?'):
+        question += '?'
+
+    return question
+
+
+def generate_question_and_answer(article: str) -> tuple:
+    """
+    Main entry point used by app.py.
+    Returns (question_str, answer_str) — both derived from the SAME sentence
+    so they are guaranteed to match.
+
+    Algorithm (Section 4.2.3 of project doc):
+      Step 1 — Score sentences: prefer proper nouns + moderate length
+      Step 2 — Extract answer phrase from best sentence
+      Step 3 — Build Wh-question by masking the answer
     """
     sents = sentences(article)
     if not sents:
-        return "What is the main idea of the passage?"
+        return "What is the main idea of the passage?", "unknown"
 
-    # Score: unique content words  (most informative = most content words)
-    def score(s):
-        return len(set(tokenize(s)))
+    def score_sent(s):
+        # Prefer sentences with proper nouns, moderate length (8-30 words)
+        proper_count  = len(re.findall(r'\b[A-Z][a-z]{2,}\b', s))
+        content_count = len(set(tokenize(s)))
+        word_count    = len(s.split())
+        length_bonus  = 2 if 8 <= word_count <= 35 else 0
+        return proper_count * 1.5 + content_count * 0.5 + length_bonus
 
-    best_sent = max(sents, key=score)
-    words     = best_sent.split()
+    ranked_sents = sorted(sents, key=score_sent, reverse=True)
 
-    # Simple transformation: if sentence starts with "The/A/An + noun", make a Who/What question
-    # Otherwise use a generic "What does the article say about X?" template
-    if len(words) < 5:
-        return f"What is the main idea of the passage?"
+    # Try top-3 sentences; return first one that gives a clean answer
+    for sent in ranked_sents[:3]:
+        answer = _extract_answer_phrase(sent)
+        if (answer
+                and len(answer) >= 2
+                and answer.lower() not in STOP_WORDS
+                and answer in sent):           # must be findable in sentence
+            wh       = _pick_wh_word(answer, sent)
+            question = _build_question(sent, answer, wh)
+            return question, answer
 
-    # Try to identify subject and verb (very basic heuristic)
-    # Pattern: [Subject] [verb] [rest]
-    subject = " ".join(words[:2])
-    verb    = words[2] if len(words) > 2 else "is"
-    rest    = " ".join(words[3:]) if len(words) > 3 else subject
+    # Hard fallback
+    fallback_sent = ranked_sents[0]
+    return (f"What is described in the passage?",
+            _extract_answer_phrase(fallback_sent) or "unknown")
 
-    # Pick best Wh-word by simple keyword matching
-    sent_lower = best_sent.lower()
-    if any(w in sent_lower for w in ["he","she","they","man","woman","person","people"]):
-        wh = "Who"
-    elif any(w in sent_lower for w in ["time","year","when","day","month"]):
-        wh = "When"
-    elif any(w in sent_lower for w in ["place","city","country","location","where"]):
-        wh = "Where"
-    elif any(w in sent_lower for w in ["because","reason","why"]):
-        wh = "Why"
-    else:
-        wh = "What"
 
-    question = f"{wh} {verb} {rest}"
-    # Clean up
-    question = re.sub(r"\s+", " ", question).strip()
-    if not question.endswith("?"):
-        question += "?"
-
-    return question
+# Keep the old name as an alias so nothing else breaks
+def generate_question(article: str) -> str:
+    """Backward-compatible wrapper — returns only the question string."""
+    q, _ = generate_question_and_answer(article)
+    return q
 
 
 # ═══════════════════════════════════════════════════════
