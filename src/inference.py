@@ -452,6 +452,64 @@ def _pick_wh_word(answer: str, sentence: str) -> str:
     return "What"
 
 
+def _extract_answer_phrase_smart(sentence: str) -> str:
+    # intelligently extract answer phrase with multiple strategies
+    
+    # 1. Multi-word proper noun sequences (e.g. "International Space Station")
+    proper_sequences = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b', sentence)
+    if proper_sequences:
+        longest = max(proper_sequences, key=len)
+        if len(longest) > 2:
+            return longest
+    
+    # 2. Single proper noun (not at sentence start)
+    words = sentence.split()
+    for i, w in enumerate(words):
+        if i == 0:
+            continue
+        clean_w = w.strip(".,!?;:\"'")
+        if re.match(r'^[A-Z][a-z]{2,}$', clean_w) and len(clean_w) > 2:
+            return clean_w
+    
+    # 3. Year (19xx or 20xx)
+    year_match = re.search(r'\b(19|20)\d{2}\b', sentence)
+    if year_match:
+        return year_match.group()
+    
+    # 4. Large numbers
+    num_match = re.search(r'\b\d{2,}\b', sentence)
+    if num_match:
+        return num_match.group()
+    
+    # 5. Noun phrase after verbs (is, was, are, called, made, etc.)
+    verb_pattern = r'\b(is|are|was|were|been|called|named|made|known|found|considered|used|become|became)\s+([A-Za-z\s]{5,30}?)(?:\.|,|;|and|or|that|which|$)'
+    matches = re.findall(verb_pattern, sentence, re.IGNORECASE)
+    if matches:
+        phrase = matches[-1][1].strip()
+        words_in_phrase = phrase.split()[:3]
+        answer = " ".join(words_in_phrase)
+        if 2 <= len(answer) <= 50:
+            return answer
+    
+    # 6. Capitalized phrase (title-case sequence)
+    title_case_phrases = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\b', sentence)
+    if title_case_phrases:
+        valid = [p for p in title_case_phrases if len(words) > 0 and p != words[0]]
+        if valid:
+            return max(valid, key=len)
+    
+    # 7. Last resort: longest meaningful word (4+ chars, capitalized)
+    content_words = [w.strip(".,!?;:\"'") 
+                     for w in words 
+                     if len(w.strip(".,!?;:\"'")) > 3 
+                     and w[0].isupper()
+                     and w.lower() not in STOP_WORDS]
+    if content_words:
+        return content_words[-1]
+    
+    # 8. absolute fallback
+    return None
+
 def _build_question(sentence: str, answer: str, wh: str) -> str:
     """
     Build a grammatical Wh-question by masking the answer phrase.
@@ -504,22 +562,13 @@ def _build_question(sentence: str, answer: str, wh: str) -> str:
 
 
 def generate_question_and_answer(article: str) -> tuple:
-    """
-    Main entry point used by app.py.
-    Returns (question_str, answer_str) — both derived from the SAME sentence
-    so they are guaranteed to match.
-
-    Algorithm (Section 4.2.3 of project doc):
-      Step 1 — Score sentences: prefer proper nouns + moderate length
-      Step 2 — Extract answer phrase from best sentence
-      Step 3 — Build Wh-question by masking the answer
-    """
+    # generates high-quality (question, answer) pairs using ML ranker
     sents = sentences(article)
     if not sents:
         return "What is the main idea of the passage?", "unknown"
 
+    # score sentences by richness (proper nouns, content diversity, reasonable length)
     def score_sent(s):
-        # Prefer sentences with proper nouns, moderate length (8-30 words)
         proper_count  = len(re.findall(r'\b[A-Z][a-z]{2,}\b', s))
         content_count = len(set(tokenize(s)))
         word_count    = len(s.split())
@@ -528,21 +577,77 @@ def generate_question_and_answer(article: str) -> tuple:
 
     ranked_sents = sorted(sents, key=score_sent, reverse=True)
 
-    # Try top-3 sentences; return first one that gives a clean answer
-    for sent in ranked_sents[:3]:
-        answer = _extract_answer_phrase(sent)
-        if (answer
-                and len(answer) >= 2
-                and answer.lower() not in STOP_WORDS
-                and answer in sent):           # must be findable in sentence
-            wh       = _pick_wh_word(answer, sent)
-            question = _build_question(sent, answer, wh)
-            return question, answer
-
-    # Hard fallback
-    fallback_sent = ranked_sents[0]
-    return (f"What is described in the passage?",
-            _extract_answer_phrase(fallback_sent) or "unknown")
+    # collect candidate (question, answer) pairs
+    candidates = []
+    
+    for sent in ranked_sents[:5]:  # try top 5 sentences
+        answer = _extract_answer_phrase_smart(sent)
+        if not answer or len(answer) < 2:
+            continue
+        if answer.lower() in STOP_WORDS:
+            continue
+        if answer not in sent:  # answer must be findable in sentence
+            continue
+        
+        wh = _pick_wh_word(answer, sent)
+        question = _build_question(sent, answer, wh)
+        
+        # skip malformed questions
+        if not question or len(question.split()) < 4:
+            continue
+        if not question.endswith('?'):
+            question += '?'
+        
+        candidates.append((question, answer))
+    
+    # if no candidates, return fallback
+    if not candidates:
+        return "What is the main idea of the passage?", "unknown"
+    
+    # rank candidates using trained question ranker
+    try:
+        q_ranker = _load("question_ranker", f"{MODEL_A_DIR}/question_ranker.pkl")
+        
+        best_question = None
+        best_answer = None
+        best_score = 0.0
+        
+        for question, answer in candidates:
+            q_words = set(tokenize(question))
+            art_words = set(tokenize(article))
+            ans_words = set(tokenize(answer))
+            
+            has_wh = any(w in question.lower() for w in ["who","what","where","when","why","how"])
+            has_verb = any(w in question.lower() for w in ["is","are","was","do","does","has","have","can","will","could","should"])
+            
+            q_feats = np.array([[
+                min(len(q_words) / 20.0, 1.0),
+                len(art_words & q_words) / max(len(q_words), 1),
+                len(ans_words & q_words) / max(len(q_words), 1),
+                1.0 if has_wh else 0.0,
+                1.0 if has_verb else 0.0,
+            ]], dtype=np.float32)
+            
+            score = q_ranker.predict_proba(q_feats)[:, 1][0]
+            
+            # pick the highest-scoring question
+            if score > best_score:
+                best_score = score
+                best_question = question
+                best_answer = answer
+        
+        if best_question and best_score >= 0.5:
+            return best_question, best_answer
+        elif best_question:
+            # even if score < 0.5, return the best one we found
+            return best_question, best_answer
+    
+    except Exception as e:
+        # ranker not available, just pick first candidate
+        pass
+    
+    # fallback: return first candidate if ranker fails
+    return candidates[0] if candidates else ("What is the main idea?", "unknown")
 
 
 # Keep the old name as an alias so nothing else breaks
