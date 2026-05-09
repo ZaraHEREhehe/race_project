@@ -57,47 +57,6 @@ def sentences(article: str) -> list:
 def truncate(text: str, max_words: int = 300) -> str:
     return " ".join(text.split()[:max_words])
 
-# ═══════════════════════════════════════════════════════
-#  OHEDistractorRanker CLASS (FIXES THE ERROR)
-# ═══════════════════════════════════════════════════════
-
-class OHEDistractorRanker:
-    def __init__(self, vocab_size=3000):
-        self.vectorizer = None
-        self.vocab_size = vocab_size
-    
-    def generate_distractors(self, article, question, correct_answer, n=3):
-        if self.vectorizer is None:
-            answer_words = set(tokenize(correct_answer))
-            freq = Counter(tokenize(article))
-            return [w for w, _ in freq.most_common(30) if w not in answer_words and len(w) > 3][:n]
-        
-        answer_words = set(tokenize(correct_answer))
-        words = tokenize(article)
-        freq = Counter(words)
-        
-        candidates = [w for w, cnt in freq.items() if cnt >= 1 and w not in answer_words and len(w) > 2][:50]
-        
-        if len(candidates) < n:
-            return candidates
-        
-        ans_vec = self.vectorizer.transform([clean_text(correct_answer)])
-        cand_vecs = self.vectorizer.transform([clean_text(c) for c in candidates])
-        sims = cosine_similarity(cand_vecs, ans_vec).flatten()
-        
-        valid = (sims < 0.95) & (sims > 0.01)
-        if valid.sum() < n:
-            valid = np.ones(len(candidates), dtype=bool)
-        
-        ranked_idx = np.argsort(-sims * valid)
-        selected = []
-        for i in ranked_idx:
-            if valid[i] and candidates[i] not in selected:
-                selected.append(candidates[i])
-            if len(selected) == n:
-                break
-        
-        return selected[:n]
 
 # ═══════════════════════════════════════════════════════
 #  MODEL LOADER  (lazy – loads once, caches in memory)
@@ -108,11 +67,9 @@ _cache = {}
 def _load(key: str, path: str):
     if key not in _cache:
         try:
-            if path.endswith(".pkl"):
-                with open(path, "rb") as f:
-                    _cache[key] = pickle.load(f)
-            else:
-                _cache[key] = joblib.load(path)
+            # joblib.load handles BOTH joblib-saved AND pickle-saved files correctly.
+            # Never use pickle.load on joblib-saved files — it causes '\x05' errors.
+            _cache[key] = joblib.load(path)
         except FileNotFoundError:
             raise FileNotFoundError(
                 f"❌ Model file not found: {path}\n"

@@ -120,8 +120,7 @@ def evaluate_model_a(X_test, y_test, q_ids):
 
     # Ensemble
     try:
-        with open(f"{MODEL_A_DIR}/ensemble.pkl", "rb") as f:
-            ens = pickle.load(f)
+        ens = joblib.load(f"{MODEL_A_DIR}/ensemble.pkl")
 
         t0 = time.time()
         scores = np.zeros(X_test.shape[0])
@@ -184,8 +183,7 @@ def evaluate_model_b(test_df: pd.DataFrame, n_eval: int = 300):
 
     # Distractor Ranker
     try:
-        with open(f"{MODEL_B_DIR}/ohe_distractor_ranker.pkl", "rb") as f:
-            ohe_ranker = pickle.load(f)
+        ohe_ranker = joblib.load(f"{MODEL_B_DIR}/ohe_distractor_ranker.pkl")
     except FileNotFoundError:
         print("  ⚠  OHE distractor ranker not found.")
         return

@@ -461,8 +461,8 @@ def main():
     )
     print(f"   Sample distractors: {d}")
 
-    with open(f"{MODEL_DIR}/ohe_distractor_ranker.pkl", "wb") as f:
-        pickle.dump(ohe_ranker, f)
+    # Use joblib (NOT pickle) so inference.py can load it without '\x05' errors
+    joblib.dump(ohe_ranker, f"{MODEL_DIR}/ohe_distractor_ranker.pkl")
     print(f"   💾 Saved → {MODEL_DIR}/ohe_distractor_ranker.pkl")
 
     # ── 2. Frequency-Based (demo) ─────────────────────────────────────

@@ -406,8 +406,8 @@ def build_ensemble(lr_model, svm_model, nb_model,
         "svm": svm_model,
         "nb":  nb_model,
     }
-    with open(f"{MODEL_DIR}/ensemble.pkl", "wb") as f:
-        pickle.dump(ensemble_bundle, f)
+    # Use joblib (NOT pickle) — consistent with how inference.py loads files
+    joblib.dump(ensemble_bundle, f"{MODEL_DIR}/ensemble.pkl")
     print(f"   💾 Saved → {MODEL_DIR}/ensemble.pkl")
 
     return ensemble_bundle, {"accuracy": acc, "f1": f1, "4way": correct/total}
