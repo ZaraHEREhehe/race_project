@@ -447,22 +447,25 @@ if screen == "📄  Article Input":
 
     flower_divider()
 
+    # Only show the loaded-row preview if the article still matches it
     if "_loaded_row" in st.session_state:
-        row = st.session_state["_loaded_row"]
-        st.markdown(f"""
-        <div style='background:var(--lav-soft); border-radius:14px; padding:16px 20px;
-                    border:1.5px solid #d8c8f0; margin-bottom:12px;'>
-            <span style='font-size:0.75rem; text-transform:uppercase; letter-spacing:1px;
-                         color:#9b8ab0; font-weight:600;'>Loaded from RACE</span><br>
-            <span style='color:#4a3f5c; font-family:"Playfair Display",serif;
-                         font-size:0.95rem; line-height:1.6;'>{row['question']}</span><br>
-            <span style='font-size:0.8rem; color:#a89ab8; margin-top:4px; display:block;'>
-                Correct: <strong style='color:#7b6e8a;'>
-                    {row['answer']} — {row[row['answer']]}
-                </strong>
-            </span>
-        </div>
-        """, unsafe_allow_html=True)
+        loaded_article = st.session_state["_loaded_row"].get("article", "")
+        if article_text.strip() == loaded_article.strip():
+            row = st.session_state["_loaded_row"]
+            st.markdown(f"""
+            <div style='background:var(--lav-soft); border-radius:14px; padding:16px 20px;
+                        border:1.5px solid #d8c8f0; margin-bottom:12px;'>
+                <span style='font-size:0.75rem; text-transform:uppercase; letter-spacing:1px;
+                             color:#9b8ab0; font-weight:600;'>Loaded from RACE</span><br>
+                <span style='color:#4a3f5c; font-family:"Playfair Display",serif;
+                             font-size:0.95rem; line-height:1.6;'>{row['question']}</span><br>
+                <span style='font-size:0.8rem; color:#a89ab8; margin-top:4px; display:block;'>
+                    Correct: <strong style='color:#7b6e8a;'>
+                        {row['answer']} — {row[row['answer']]}
+                    </strong>
+                </span>
+            </div>
+            """, unsafe_allow_html=True)
 
     if not st.session_state["article"].strip():
         st.markdown("""
@@ -482,6 +485,17 @@ if screen == "📄  Article Input":
         """, unsafe_allow_html=True)
 
         if st.button("🚀 Generate Quiz", type="primary"):
+
+            # ── BUG FIX ──────────────────────────────────────────────────
+            # Clear the old RACE row if the user has changed the article text.
+            # Without this, pasting a new article would still generate the
+            # old dataset question instead of a fresh one.
+            if "_loaded_row" in st.session_state:
+                loaded_article = st.session_state["_loaded_row"].get("article", "")
+                if article_text.strip() != loaded_article.strip():
+                    del st.session_state["_loaded_row"]
+            # ─────────────────────────────────────────────────────────────
+
             if not st.session_state["models_loaded"]:
                 with st.spinner("🌸 Loading AI models for the first time…"):
                     try:
@@ -506,21 +520,10 @@ if screen == "📄  Article Input":
                     question       = row["question"]
                     correct_answer = row[row["answer"]]
                 else:
-                    # ── KEY FIX ──────────────────────────────────────────────
-                    # generate_question_and_answer() returns BOTH together from
-                    # the SAME sentence, so the answer ALWAYS matches the question.
-                    #
-                    # The old broken code did:
-                    #   question = inf.generate_question(article)   ← one sentence
-                    #   correct_answer = words[0]                  ← random word!
-                    # That's why "founded" was showing as the correct answer.
-                    # ─────────────────────────────────────────────────────────
+                    # Custom article — generate fresh question + answer together
                     question, correct_answer = inf.generate_question_and_answer(article)
 
             with st.spinner("🎀 Generating distractors…"):
-                # generate_distractors now returns proper noun phrases like
-                # "International Space Station", "Crew Dragon", "Falcon 9"
-                # instead of single words like "musk", "founded", "elon"
                 distractors        = inf.generate_distractors(article, question, correct_answer)
                 options, correct_k = shuffle_options(correct_answer, distractors)
 
