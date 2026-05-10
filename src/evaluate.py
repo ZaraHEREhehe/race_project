@@ -4,6 +4,10 @@ evaluate.py
 Computes ALL evaluation metrics required by the project rubric for
 both Model A and Model B, and prints a clean summary report.
 
+Metrics include:
+  - Classification metrics (Accuracy, F1, Precision, Recall) for answer verification
+  - NLP generation metrics (BLEU, ROUGE, METEOR) for question/distractor/hint generation
+
 Run AFTER training both models:
     python src/evaluate.py
 """
@@ -14,12 +18,20 @@ import pickle
 import numpy as np
 import pandas as pd
 import joblib
+import sys
+sys.path.insert(0, 'src')
 from scipy.sparse import load_npz
 from sklearn.metrics import (
     accuracy_score, f1_score, precision_score, recall_score,
     confusion_matrix, classification_report,
     mean_squared_error, r2_score, mean_absolute_error,
 )
+
+# NLP generation metrics
+from nltk.translate.bleu_score import sentence_bleu, SmoothingFunction
+from nltk.translate.meteor_score import meteor_score
+from rouge_score import rouge_scorer
+from inference import generate_question_and_answer, generate_distractors, generate_hints, OHEDistractorRanker
 
 DATA_PROC   = "data/processed"
 MODEL_A_DIR = "models/model_a/traditional"
@@ -34,12 +46,12 @@ def load_test_data():
     X_test  = load_npz(f"{DATA_PROC}/X_test.npz")
     y_test  = np.load( f"{DATA_PROC}/y_test.npy")
     q_ids   = np.load( f"{DATA_PROC}/q_ids_test.npy")
-    test_df = pd.read_pickle(f"{DATA_PROC}/test_df.pkl")
+    test_df = pd.read_csv("data/raw/test.csv")
     return X_test, y_test, q_ids, test_df
 
 
 def four_way_accuracy(model, X, y, q_ids, label="Model"):
-    """Return 4-way accuracy: for each question, pick the highest-scoring option."""
+    # for each question, pick the highest-scoring option
     if hasattr(model, "predict_proba"):
         scores = model.predict_proba(X)[:, 1]
     elif hasattr(model, "decision_function"):
@@ -58,7 +70,7 @@ def four_way_accuracy(model, X, y, q_ids, label="Model"):
 
 
 def exact_match(y_true, y_pred):
-    """Binary exact match: fraction where prediction == gold label exactly."""
+    # binary exact match: fraction where prediction == gold label
     return float(np.mean(y_true == y_pred))
 
 
@@ -69,11 +81,11 @@ def print_section(title: str):
 
 
 # ═══════════════════════════════════════════════════════
-#  MODEL A EVALUATION
+#  MODEL A EVALUATION — Classification Metrics
 # ═══════════════════════════════════════════════════════
 
-def evaluate_model_a(X_test, y_test, q_ids):
-    print_section("MODEL A — Answer Verification Metrics")
+def evaluate_model_a_classification(X_test, y_test, q_ids):
+    print_section("MODEL A — Answer Verification (Classification Metrics)")
 
     models = {
         "Logistic Regression": f"{MODEL_A_DIR}/logistic_regression.pkl",
@@ -93,7 +105,7 @@ def evaluate_model_a(X_test, y_test, q_ids):
 
         t0     = time.time()
         y_pred = model.predict(X_test)
-        latency = (time.time() - t0) * 1000   # ms
+        latency = (time.time() - t0) * 1000
 
         acc  = accuracy_score(y_test, y_pred)
         f1   = f1_score(y_test, y_pred, average="macro")
@@ -175,13 +187,72 @@ def evaluate_model_a(X_test, y_test, q_ids):
 
 
 # ═══════════════════════════════════════════════════════
-#  MODEL B EVALUATION
+#  MODEL A EVALUATION — NLP Generation Metrics
 # ═══════════════════════════════════════════════════════
 
-def evaluate_model_b(test_df: pd.DataFrame, n_eval: int = 300):
-    print_section("MODEL B — Distractor & Hint Generation Metrics")
+def evaluate_model_a_generation(test_df: pd.DataFrame, n_samples: int = 50):
+    print_section("MODEL A — Question Generation (NLP Metrics: BLEU, ROUGE, METEOR)")
 
-    # Distractor Ranker
+    bleu_scores = []
+    meteor_scores = []
+    rouge_scorer_obj = rouge_scorer.RougeScorer(['rouge1', 'rouge2', 'rougeL'], use_stemmer=True)
+    rouge_scores = {'rouge1': [], 'rouge2': [], 'rougeL': []}
+
+    for idx, row in test_df.head(n_samples).iterrows():
+        article = row['article']
+        reference_question = row['question']  # gold question from RACE
+        
+        try:
+            generated_question, _ = generate_question_and_answer(article)
+        except:
+            continue
+        
+        # tokenize for BLEU
+        reference_tokens = reference_question.lower().split()
+        generated_tokens = generated_question.lower().split()
+        
+        # BLEU score
+        smoothing = SmoothingFunction().method1
+        bleu = sentence_bleu([reference_tokens], generated_tokens, smoothing_function=smoothing)
+        bleu_scores.append(bleu)
+        
+        # METEOR score
+        meteor = meteor_score([reference_tokens], generated_tokens)
+        meteor_scores.append(meteor)
+        
+        # ROUGE scores
+        rouge_dict = rouge_scorer_obj.score(reference_question, generated_question)
+        rouge_scores['rouge1'].append(rouge_dict['rouge1'].fmeasure)
+        rouge_scores['rouge2'].append(rouge_dict['rouge2'].fmeasure)
+        rouge_scores['rougeL'].append(rouge_dict['rougeL'].fmeasure)
+
+    avg_bleu = np.mean(bleu_scores) if bleu_scores else 0
+    avg_meteor = np.mean(meteor_scores) if meteor_scores else 0
+    avg_rouge1 = np.mean(rouge_scores['rouge1']) if rouge_scores['rouge1'] else 0
+    avg_rouge2 = np.mean(rouge_scores['rouge2']) if rouge_scores['rouge2'] else 0
+    avg_rougeL = np.mean(rouge_scores['rougeL']) if rouge_scores['rougeL'] else 0
+
+    print(f"\nQuestion Generation Metrics ({len(bleu_scores)} examples):")
+    print(f"  BLEU Score:          {avg_bleu:.4f}")
+    print(f"  METEOR Score:        {avg_meteor:.4f}")
+    print(f"  ROUGE-1 (F-score):   {avg_rouge1:.4f}")
+    print(f"  ROUGE-2 (F-score):   {avg_rouge2:.4f}")
+    print(f"  ROUGE-L (F-score):   {avg_rougeL:.4f}")
+
+    if len(test_df) > 0:
+        print(f"\nExample:")
+        print(f"  Reference: {test_df.iloc[0]['question']}")
+        gen_q, _ = generate_question_and_answer(test_df.iloc[0]['article'])
+        print(f"  Generated: {gen_q}")
+
+
+# ═══════════════════════════════════════════════════════
+#  MODEL B EVALUATION — Classification Metrics
+# ═══════════════════════════════════════════════════════
+
+def evaluate_model_b_classification(test_df: pd.DataFrame, n_eval: int = 300):
+    print_section("MODEL B — Distractor & Hint Generation (Classification Metrics)")
+
     try:
         ohe_ranker = joblib.load(f"{MODEL_B_DIR}/ohe_distractor_ranker.pkl")
     except FileNotFoundError:
@@ -196,9 +267,13 @@ def evaluate_model_b(test_df: pd.DataFrame, n_eval: int = 300):
         correct_answer = row[correct_key]
         gold = {row[k].lower().strip() for k in ["A","B","C","D"] if k != correct_key}
 
-        generated = ohe_ranker.generate_distractors(
-            row["article"], row["question"], correct_answer, n=3
-        )
+        try:
+            generated = ohe_ranker.generate_distractors(
+                row["article"], row["question"], correct_answer, n=3
+            )
+        except:
+            continue
+        
         gen_set = {g.lower().strip() for g in generated}
 
         hits      = len(gold & gen_set)
@@ -213,7 +288,7 @@ def evaluate_model_b(test_df: pd.DataFrame, n_eval: int = 300):
     f1   = 2 * prec * rec / max(prec + rec, 1e-9)
     acc  = np.mean(at_least_one_list)
 
-    print(f"\n  Distractor Generation (n={n_eval} examples):")
+    print(f"\n  Distractor Generation (n={len(precision_list)} examples):")
     print(f"     Precision              : {prec:.4f}")
     print(f"     Recall                 : {rec:.4f}")
     print(f"     F1                     : {f1:.4f}")
@@ -224,7 +299,6 @@ def evaluate_model_b(test_df: pd.DataFrame, n_eval: int = 300):
         import re as _re
         hint_model = joblib.load(f"{MODEL_B_DIR}/hint_ranker.pkl")
 
-        # Build pseudo ground-truth: overlap score as continuous "relevance"
         X_f, y_f = [], []
         for _, row in test_df.head(200).iterrows():
             article  = row["article"]
@@ -265,6 +339,98 @@ def evaluate_model_b(test_df: pd.DataFrame, n_eval: int = 300):
 
 
 # ═══════════════════════════════════════════════════════
+#  MODEL B EVALUATION — NLP Generation Metrics
+# ═══════════════════════════════════════════════════════
+
+def evaluate_model_b_generation(test_df: pd.DataFrame, n_samples: int = 50):
+    print_section("MODEL B — Distractor & Hint Generation (NLP Metrics)")
+
+    rouge_scorer_obj = rouge_scorer.RougeScorer(['rouge1', 'rouge2', 'rougeL'], use_stemmer=True)
+    
+    # Distractor evaluation
+    distractor_bleu_scores = []
+    distractor_meteor_scores = []
+    distractor_rouge_scores = {'rouge1': [], 'rouge2': [], 'rougeL': []}
+
+    print(f"\n  Distractor Generation ({n_samples} examples):")
+    
+    for idx, row in test_df.head(n_samples).iterrows():
+        article = row['article']
+        question = row['question']
+        correct_key = row['answer']
+        correct_answer = row[correct_key]
+        
+        # gold distractors
+        gold_distractors = [row[k] for k in ['A','B','C','D'] if k != correct_key]
+        
+        try:
+            generated_distractors = generate_distractors(article, question, correct_answer)
+        except:
+            continue
+        
+        # compare first generated distractor to first gold distractor
+        if generated_distractors and gold_distractors:
+            gen_dist = generated_distractors[0]
+            gold_dist = gold_distractors[0]
+            
+            gold_tokens = gold_dist.lower().split()
+            gen_tokens = gen_dist.lower().split()
+            
+            # BLEU
+            smoothing = SmoothingFunction().method1
+            bleu = sentence_bleu([gold_tokens], gen_tokens, smoothing_function=smoothing)
+            distractor_bleu_scores.append(bleu)
+            
+            # METEOR
+            meteor = meteor_score([gold_tokens], gen_tokens)
+            distractor_meteor_scores.append(meteor)
+            
+            # ROUGE
+            rouge_dict = rouge_scorer_obj.score(gold_dist, gen_dist)
+            distractor_rouge_scores['rouge1'].append(rouge_dict['rouge1'].fmeasure)
+            distractor_rouge_scores['rouge2'].append(rouge_dict['rouge2'].fmeasure)
+            distractor_rouge_scores['rougeL'].append(rouge_dict['rougeL'].fmeasure)
+
+    avg_dist_bleu = np.mean(distractor_bleu_scores) if distractor_bleu_scores else 0
+    avg_dist_meteor = np.mean(distractor_meteor_scores) if distractor_meteor_scores else 0
+    avg_dist_rouge1 = np.mean(distractor_rouge_scores['rouge1']) if distractor_rouge_scores['rouge1'] else 0
+    avg_dist_rouge2 = np.mean(distractor_rouge_scores['rouge2']) if distractor_rouge_scores['rouge2'] else 0
+    avg_dist_rougeL = np.mean(distractor_rouge_scores['rougeL']) if distractor_rouge_scores['rougeL'] else 0
+
+    print(f"    BLEU Score:          {avg_dist_bleu:.4f}")
+    print(f"    METEOR Score:        {avg_dist_meteor:.4f}")
+    print(f"    ROUGE-1 (F-score):   {avg_dist_rouge1:.4f}")
+    print(f"    ROUGE-2 (F-score):   {avg_dist_rouge2:.4f}")
+    print(f"    ROUGE-L (F-score):   {avg_dist_rougeL:.4f}")
+    
+    # Hint evaluation
+    hint_rouge_scores = {'rouge1': [], 'rougeL': []}
+    
+    print(f"\n  Hint Generation ({n_samples} examples):")
+    
+    for idx, row in test_df.head(n_samples).iterrows():
+        article = row['article']
+        question = row['question']
+        
+        try:
+            hints = generate_hints(article, question)
+        except:
+            continue
+        
+        if hints:
+            for hint in hints:
+                rouge_dict = rouge_scorer_obj.score(article, hint)
+                hint_rouge_scores['rouge1'].append(rouge_dict['rouge1'].fmeasure)
+                hint_rouge_scores['rougeL'].append(rouge_dict['rougeL'].fmeasure)
+
+    avg_hint_rouge1 = np.mean(hint_rouge_scores['rouge1']) if hint_rouge_scores['rouge1'] else 0
+    avg_hint_rougeL = np.mean(hint_rouge_scores['rougeL']) if hint_rouge_scores['rougeL'] else 0
+
+    print(f"    ROUGE-1 (F-score):   {avg_hint_rouge1:.4f}")
+    print(f"    ROUGE-L (F-score):   {avg_hint_rougeL:.4f}")
+
+
+# ═══════════════════════════════════════════════════════
 #  MAIN
 # ═══════════════════════════════════════════════════════
 
@@ -275,11 +441,16 @@ def main():
 
     X_test, y_test, q_ids, test_df = load_test_data()
 
-    model_a_results = evaluate_model_a(X_test, y_test, q_ids)
-    model_b_results = evaluate_model_b(test_df)
+    # Model A evaluations
+    model_a_results = evaluate_model_a_classification(X_test, y_test, q_ids)
+    evaluate_model_a_generation(test_df, n_samples=50)
+
+    # Model B evaluations
+    model_b_results = evaluate_model_b_classification(test_df)
+    evaluate_model_b_generation(test_df, n_samples=50)
 
     print_section("EVALUATION COMPLETE")
-    print("  All metrics computed. See tables above for detailed results.")
+    print("  All metrics computed (classification + NLP generation).")
     print("  Models saved to models/  |  Data in data/processed/")
 
 

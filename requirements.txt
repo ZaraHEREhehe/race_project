@@ -8,7 +8,8 @@ huggingface-hub==0.23.2
 # Data handling
 pandas==2.2.2
 numpy==1.26.4
-scipy==1.13.0
+#scipy==1.13.0
+
 
 # Classical ML
 scikit-learn==1.5.0
@@ -26,3 +27,8 @@ streamlit==1.35.0
 # Utilities
 matplotlib==3.9.0
 seaborn==0.13.2
+
+#evaluation metrics
+nltk==3.8.1
+rouge-score==0.1.2
+
