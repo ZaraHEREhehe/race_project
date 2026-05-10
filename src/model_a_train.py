@@ -24,6 +24,8 @@ Run AFTER preprocessing.py:
 import os
 import pickle
 import numpy as np
+import re
+import pandas as pd
 import joblib
 from scipy.sparse import load_npz
 
@@ -429,11 +431,74 @@ def print_comparison(results: dict):
     print("=" * 60)
 
 
+def train_question_ranker(train_df: pd.DataFrame):
+    # trains classifier to score question quality (spec 4.2.3 Step 3)
+    print("\n[9] Training Question Ranker (SVM)...")
+    from sklearn.svm import SVC
+    import pandas as pd
+    
+    X_feats, y_labels = [], []
+    
+    # real RACE questions are all "good" (label=1)
+    for _, row in train_df.head(3000).iterrows():
+        q = clean_text(row["question"])
+        art = clean_text(truncate(row["article"]))
+        ans = clean_text(row[row["answer"]])
+        
+        q_words = set(q.split())
+        art_words = set(art.split())
+        ans_words = set(ans.split())
+        
+        # 5 features: length, article overlap, answer overlap, has Wh-word, has verb
+        has_wh = any(w in q.lower() for w in ["who","what","where","when","why","how"])
+        has_verb = any(w in q.lower() for w in ["is","are","was","do","does","has","have","can","will"])
+        
+        feats = [
+            min(len(q_words) / 20.0, 1.0),
+            len(art_words & q_words) / max(len(q_words), 1),
+            len(ans_words & q_words) / max(len(q_words), 1),
+            1.0 if has_wh else 0.0,
+            1.0 if has_verb else 0.0,
+        ]
+        X_feats.append(feats)
+        y_labels.append(1)
+    
+    # synthetic "bad" questions (opposite: very short, no keywords, no grammar)
+    for _ in range(len(y_labels)):
+        X_feats.append([0.1, 0.05, 0.0, 0.0, 0.0])
+        y_labels.append(0)
+    
+    X = np.array(X_feats, dtype=np.float32)
+    y = np.array(y_labels)
+    
+    model = SVC(C=1.0, kernel="rbf", probability=True, random_state=42)
+    model.fit(X, y)
+    
+    acc = accuracy_score(y, model.predict(X))
+    print(f"   Training Accuracy: {acc:.4f}")
+    
+    save_model(model, "question_ranker.pkl")
+    return model
+
+
+def clean_text(text: str) -> str:
+    # helper (copy from preprocessing.py if not already present)
+    text = text.lower()
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def truncate(text: str, max_words: int = 300) -> str:
+    # helper (copy from preprocessing.py if not already present)
+    return " ".join(text.split()[:max_words])
+
 # ═══════════════════════════════════════════════════════
 #  MAIN
 # ═══════════════════════════════════════════════════════
 
 def main():
+    # Load raw DataFrames (needed for question ranker training)
+    train_df = pd.read_pickle(f"{DATA_PROC}/train_df.pkl")
     print("=" * 60)
     print("  Model A — Training All Classifiers")
     print("=" * 60)
@@ -463,6 +528,7 @@ def main():
     # Ensemble
     ens, r8 = build_ensemble(lr_model, svm_model, nb_model,
                              X_train, y_train, X_val, y_val, q_ids_val)
+    q_ranker = train_question_ranker(train_df)
     results["Soft-Voting Ensemble"] = r8
 
     # Print summary table

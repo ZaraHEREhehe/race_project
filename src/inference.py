@@ -452,74 +452,160 @@ def _pick_wh_word(answer: str, sentence: str) -> str:
     return "What"
 
 
+def _extract_answer_phrase_smart(sentence: str) -> str:
+    # smart answer extraction that works with or without proper nouns
+    
+    words = sentence.split()
+    if not words:
+        return None
+    
+    # STRATEGY 1: Named entities (proper nouns, 2-3 words)
+    proper_seq = re.findall(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b', sentence)
+    for seq in proper_seq:
+        # skip first word (sentence capitalization)
+        if len(words) > 0 and seq.split()[0] == words[0]:
+            continue
+        # skip pronouns/articles
+        if seq.lower() in ["the", "it", "this", "that", "he", "she", "we", "they"]:
+            continue
+        # must be meaningful length
+        if len(seq) >= 4:
+            return seq
+    
+    # STRATEGY 2: Nouns immediately after "is/are/was/were/be/been"
+    # Pattern: verb + article? + adjective* + noun(s)
+    # e.g. "is a tall mountain" → "mountain", "are tropical regions" → "tropical regions"
+    copula_pattern = r'\b(is|are|was|were|be|been)\s+(?:a|an|the)?\s*([a-z]+(?:\s+[a-z]+){0,2}?)(?:\s+and|\s+or|\s+that|\.|\,|$)'
+    matches = re.findall(copula_pattern, sentence, re.IGNORECASE)
+    if matches:
+        phrase = matches[-1][1].strip()
+        # extract last 1-2 words (the head noun)
+        phrase_words = phrase.split()
+        if len(phrase_words) > 2:
+            answer = " ".join(phrase_words[-2:])  # last 2 words
+        else:
+            answer = phrase
+        
+        if 3 <= len(answer) <= 50:
+            return answer
+    
+    # STRATEGY 3: Nouns after action verbs (created, developed, won, produced, etc.)
+    # Pattern: verb + object phrase
+    action_pattern = r'\b(created|developed|won|produced|built|discovered|invented|wrote|made|found|designed|launched|achieved)\s+(?:the\s+)?([a-z\s]+?)(?:\s+in|\s+at|\s+by|\s+while|\.|\,|$)'
+    matches = re.findall(action_pattern, sentence, re.IGNORECASE)
+    if matches:
+        phrase = matches[-1][1].strip()
+        # take first 2-3 words
+        phrase_words = phrase.split()[:3]
+        answer = " ".join(phrase_words)
+        if 3 <= len(answer) <= 50:
+            return answer
+    
+    # STRATEGY 4: Numbers and years
+    # Years (19xx, 20xx)
+    year_match = re.search(r'\b(19|20)\d{2}\b', sentence)
+    if year_match:
+        return year_match.group()
+    
+    # Large round numbers (not decimals: 1000, 100, 60 — but not 8,849)
+    round_num = re.search(r'\b([1-9]\d{2,}|[1-9]0{1,})\b(?![,.])', sentence)
+    if round_num:
+        return round_num.group()
+    
+    # STRATEGY 5: Longest noun in sentence (using simple heuristic)
+    # Find capitalized words OR words that are 6+ chars (likely nouns)
+    candidate_words = []
+    for i, w in enumerate(words):
+        if i == 0:  # skip first word
+            continue
+        
+        clean = w.strip(".,!?;:\"'")
+        
+        # capitalized word (proper noun)
+        if clean[0].isupper() and len(clean) >= 4:
+            candidate_words.append((clean, "proper", len(clean)))
+        
+        # long word (likely noun if lowercase at mid-sentence)
+        elif len(clean) >= 6 and clean.islower():
+            candidate_words.append((clean, "noun", len(clean)))
+    
+    if candidate_words:
+        # pick longest candidate
+        best = max(candidate_words, key=lambda x: x[2])
+        return best[0]
+    
+    # STRATEGY 6: Common nouns (subject of sentence)
+    # If sentence starts with article, take the next word(s)
+    # e.g. "The Internet was invented..." → "Internet"
+    if re.match(r'^(The|A|An|This|That|These|Those)\s+', sentence, re.IGNORECASE):
+        words_after_article = re.sub(r'^(The|A|An|This|That|These|Those)\s+', '', sentence, flags=re.IGNORECASE).split()
+        if words_after_article:
+            first_word = words_after_article[0].strip(".,!?;:\"'")
+            if len(first_word) >= 3:
+                return first_word
+    
+    # STRATEGY 7: Fallback — longest word in entire sentence (6+ chars)
+    long_words = [w.strip(".,!?;:\"'") for w in words if len(w.strip(".,!?;:\"'")) >= 6]
+    if long_words:
+        return max(long_words, key=len)
+    
+    # no valid answer
+    return None
 def _build_question(sentence: str, answer: str, wh: str) -> str:
-    """
-    Build a grammatical Wh-question by masking the answer phrase.
-
-    Strategy: find the answer in the sentence, split into before/after,
-    then form:  "Wh- did [before] [after]?"
-
-    Example:
-      sentence = "SpaceX became the first company to send astronauts to
-                  the International Space Station using its Crew Dragon."
-      answer   = "International Space Station"
-      →  before = "SpaceX became the first company to send astronauts to the"
-      →  after  = "using its Crew Dragon."
-      →  "What did SpaceX become the first company to send astronauts to?"
-    """
-    # Strip trailing punctuation from sentence
+    # builds grammatical Wh-question by masking the answer phrase
     clean = sentence.rstrip('.!?').strip()
-
-    # Strip a leading time/place phrase like "In 2020, " or "By 1990, "
-    clean = re.sub(r'^(In|By|During|Since|After|Before)\s+\S+,?\s*', '', clean)
-
+    
+    # remove leading time/place phrases like "In 2020, " or "By 1990, "
+    clean = re.sub(r'^(In|By|During|Since|After|Before|When)\s+\S+,?\s*', '', clean)
+    
+    # find the answer in the sentence
     if answer not in clean:
-        # Fallback: can't find the answer — make a generic question
-        return f"What does the passage say about {answer}?"
-
-    idx    = clean.index(answer)
+        # fallback: use generic question
+        return f"{wh} is related to {answer} in the passage?"
+    
+    idx = clean.find(answer)
     before = clean[:idx].strip()
-    after  = clean[idx + len(answer):].strip()
-
-    # Remove dangling articles/prepositions at the end of 'before'
-    before = re.sub(r'\s+(the|a|an)\s*$', '', before, flags=re.I).strip()
-
-    # Build the question
-    if before:
-        # "What did SpaceX become the first company to send astronauts to?"
-        question = f"{wh} did {before} {after}".strip()
-    else:
-        # answer was at the start — "What used its Crew Dragon capsule?"
+    after = clean[idx + len(answer):].strip()
+    
+    # clean up the "before" part — remove trailing articles/prepositions
+    before = re.sub(r'\s+(the|a|an|is|are|was|were)\s*$', '', before, flags=re.I).strip()
+    
+    # if answer was at start, build differently
+    if not before:
+        # answer is at the beginning — ask what happens to it
         question = f"{wh} {after}".strip()
-
-    # Tidy up: collapse spaces, remove trailing prepositions, add "?"
-    question = re.sub(r'\s+', ' ', question)
-    question = re.sub(r'\s+(to|from|with|in|on|at|for|of|by|the|a|an)\s*$',
-                      '', question, flags=re.I)
-    question = question.rstrip('.!?,;:')
-    if not question.endswith('?'):
-        question += '?'
-
+    else:
+        # normal case: "What did X do [after]?"
+        # check if before has a verb; if not, add "did"
+        has_verb = any(v in before.lower() for v in ["is","are","was","were","be","been","do","does","did","have","has","had","can","could","will","would","should","may","might"])
+        
+        if has_verb:
+            question = f"{wh} {before} {after}".strip()
+        else:
+            question = f"{wh} {before} {after}".strip()
+    
+    # tidy up
+    question = re.sub(r'\s+', ' ', question).strip()
+    question = re.sub(r'\s+([.,!?;:])', r'\1', question)  # fix spacing before punctuation
+    
+    # remove trailing weak words
+    question = re.sub(r'\s+(to|from|with|in|on|at|for|of|by)\s*$', '', question, flags=re.I)
+    
+    # ensure it ends with ?
+    question = question.rstrip('.!?,;:') + '?'
+    
     return question
 
 
+'''
 def generate_question_and_answer(article: str) -> tuple:
-    """
-    Main entry point used by app.py.
-    Returns (question_str, answer_str) — both derived from the SAME sentence
-    so they are guaranteed to match.
-
-    Algorithm (Section 4.2.3 of project doc):
-      Step 1 — Score sentences: prefer proper nouns + moderate length
-      Step 2 — Extract answer phrase from best sentence
-      Step 3 — Build Wh-question by masking the answer
-    """
+    # generates high-quality (question, answer) pairs using ML ranker
     sents = sentences(article)
     if not sents:
         return "What is the main idea of the passage?", "unknown"
 
+    # score sentences by richness (proper nouns, content diversity, reasonable length)
     def score_sent(s):
-        # Prefer sentences with proper nouns, moderate length (8-30 words)
         proper_count  = len(re.findall(r'\b[A-Z][a-z]{2,}\b', s))
         content_count = len(set(tokenize(s)))
         word_count    = len(s.split())
@@ -528,22 +614,212 @@ def generate_question_and_answer(article: str) -> tuple:
 
     ranked_sents = sorted(sents, key=score_sent, reverse=True)
 
-    # Try top-3 sentences; return first one that gives a clean answer
-    for sent in ranked_sents[:3]:
-        answer = _extract_answer_phrase(sent)
-        if (answer
-                and len(answer) >= 2
-                and answer.lower() not in STOP_WORDS
-                and answer in sent):           # must be findable in sentence
-            wh       = _pick_wh_word(answer, sent)
-            question = _build_question(sent, answer, wh)
-            return question, answer
+    # collect candidate (question, answer) pairs
+    candidates = []
+    
+    for sent in ranked_sents[:5]:  # try top 5 sentences
+        answer = _extract_answer_phrase_smart(sent)
+        if not answer or len(answer) < 2:
+            continue
+        if answer.lower() in STOP_WORDS:
+            continue
+        if answer not in sent:  # answer must be findable in sentence
+            continue
+        
+        wh = _pick_wh_word(answer, sent)
+        question = _build_question(sent, answer, wh)
+        
+        # skip malformed questions
+        if not question or len(question.split()) < 4:
+            continue
+        if not question.endswith('?'):
+            question += '?'
+        
+        candidates.append((question, answer))
+    
+    # if no candidates, return fallback
+    if not candidates:
+        return "What is the main idea of the passage?", "unknown"
+    
+    # rank candidates using trained question ranker
+    try:
+        q_ranker = _load("question_ranker", f"{MODEL_A_DIR}/question_ranker.pkl")
+        
+        best_question = None
+        best_answer = None
+        best_score = 0.0
+        
+        for question, answer in candidates:
+            q_words = set(tokenize(question))
+            art_words = set(tokenize(article))
+            ans_words = set(tokenize(answer))
+            
+            has_wh = any(w in question.lower() for w in ["who","what","where","when","why","how"])
+            has_verb = any(w in question.lower() for w in ["is","are","was","do","does","has","have","can","will","could","should"])
+            
+            q_feats = np.array([[
+                min(len(q_words) / 20.0, 1.0),
+                len(art_words & q_words) / max(len(q_words), 1),
+                len(ans_words & q_words) / max(len(q_words), 1),
+                1.0 if has_wh else 0.0,
+                1.0 if has_verb else 0.0,
+            ]], dtype=np.float32)
+            
+            score = q_ranker.predict_proba(q_feats)[:, 1][0]
+            
+            # pick the highest-scoring question
+            if score > best_score:
+                best_score = score
+                best_question = question
+                best_answer = answer
+        
+        if best_question and best_score >= 0.5:
+            return best_question, best_answer
+        elif best_question:
+            # even if score < 0.5, return the best one we found
+            return best_question, best_answer
+    
+    except Exception as e:
+        # ranker not available, just pick first candidate
+        pass
+    
+    # fallback: return first candidate if ranker fails
+    return candidates[0] if candidates else ("What is the main idea?", "unknown")
+'''
 
-    # Hard fallback
-    fallback_sent = ranked_sents[0]
-    return (f"What is described in the passage?",
-            _extract_answer_phrase(fallback_sent) or "unknown")
 
+def generate_question_and_answer(article: str) -> tuple:
+    # generates high-quality Q&A by filtering for SIMPLE sentences first
+    sents = sentences(article)
+    if not sents:
+        return "What is the main idea of the passage?", "unknown"
+
+    # FILTER: only use sentences that are reasonably short and simple
+    # Complex 50+ word sentences are hard to turn into good questions
+    simple_sents = [s for s in sents if 8 <= len(s.split()) <= 30]
+    
+    if not simple_sents:
+        simple_sents = sents  # fallback to all sentences if none are simple enough
+    
+    # score by richness (proper nouns, content diversity)
+    def score_sent(s):
+        proper_count  = len(re.findall(r'\b[A-Z][a-z]{2,}\b', s))
+        content_count = len(set(tokenize(s)))
+        word_count    = len(s.split())
+        length_bonus  = 1 if 8 <= word_count <= 25 else 0  # prefer mid-length
+        return proper_count * 2.0 + content_count * 0.5 + length_bonus
+
+    ranked_sents = sorted(simple_sents, key=score_sent, reverse=True)
+
+    # collect candidate (question, answer) pairs
+    candidates = []
+    
+    for sent in ranked_sents[:5]:
+        answer = _extract_answer_phrase_smart(sent)
+        if not answer or len(answer) < 2:
+            continue
+        if answer.lower() in STOP_WORDS:
+            continue
+        if answer not in sent:
+            continue
+        
+        wh = _pick_wh_word(answer, sent)
+        question = _build_question_simple(sent, answer, wh)  # use new simpler builder
+        
+        if not question or len(question.split()) < 4:
+            continue
+        if not question.endswith('?'):
+            question += '?'
+        
+        candidates.append((question, answer))
+    
+    if not candidates:
+        return "What is the main idea of the passage?", "unknown"
+    
+    # rank candidates using the ranker
+    try:
+        q_ranker = _load("question_ranker", f"{MODEL_A_DIR}/question_ranker.pkl")
+        
+        best_question = None
+        best_answer = None
+        best_score = 0.0
+        
+        for question, answer in candidates:
+            q_words = set(tokenize(question))
+            art_words = set(tokenize(article))
+            ans_words = set(tokenize(answer))
+            
+            has_wh = any(w in question.lower() for w in ["who","what","where","when","why","how"])
+            has_verb = any(w in question.lower() for w in ["is","are","was","do","does","has","have","can","will","could","should"])
+            
+            q_feats = np.array([[
+                min(len(q_words) / 20.0, 1.0),
+                len(art_words & q_words) / max(len(q_words), 1),
+                len(ans_words & q_words) / max(len(q_words), 1),
+                1.0 if has_wh else 0.0,
+                1.0 if has_verb else 0.0,
+            ]], dtype=np.float32)
+            
+            score = q_ranker.predict_proba(q_feats)[:, 1][0]
+            
+            if score > best_score:
+                best_score = score
+                best_question = question
+                best_answer = answer
+        
+        if best_question:
+            return best_question, best_answer
+    
+    except Exception:
+        pass
+    
+    return candidates[0] if candidates else ("What is the main idea?", "unknown")
+
+
+def _build_question_simple(sentence: str, answer: str, wh: str) -> str:
+    # SIMPLER question builder — works better on short, clear sentences
+    
+    clean = sentence.rstrip('.!?').strip()
+    
+    # try to find the answer in the sentence
+    if answer not in clean:
+        # fallback: generic question
+        return f"{wh} {answer}?"
+    
+    # find position of answer
+    idx = clean.find(answer)
+    before = clean[:idx].strip()
+    after = clean[idx + len(answer):].strip()
+    
+    # STRATEGY 1: Simple subject-verb-object
+    # "Albert Einstein was a physicist" → "Who was a physicist?"
+    if before.lower() in ["is", "are", "was", "were", "be", "been"]:
+        return f"{wh} {before} {after}?"
+    
+    # STRATEGY 2: Answer at sentence start
+    # "[Answer] discovered something" → "What discovered something?"
+    if not before:
+        return f"{wh} {after}?"
+    
+    # STRATEGY 3: Normal case — just remove the answer and ask
+    # "Scientists discovered [X]" → "What did scientists discover?"
+    # Check if sentence has a verb before the answer
+    before_lower = before.lower()
+    
+    if any(v in before_lower for v in ["is", "are", "was", "were"]):
+        return f"{wh} {before} {after}?".strip() + "?"
+    
+    if any(v in before_lower for v in ["do", "does", "did", "have", "has", "had"]):
+        return f"{wh} {before} {after}?".strip() + "?"
+    
+    # STRATEGY 4: Just paste before + after
+    question = f"{wh} {before} {after}".strip()
+    
+    # cleanup
+    question = re.sub(r'\s+', ' ', question)
+    question = question.rstrip('.!?,;:') + '?'
+    
+    return question
 
 # Keep the old name as an alias so nothing else breaks
 def generate_question(article: str) -> str:
