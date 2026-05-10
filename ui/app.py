@@ -11,17 +11,14 @@ Run:
     streamlit run ui/app.py
 """
 
-import os, sys, time, io, random, re
+import os, sys, time, io, random, re, json
 import numpy as np
 import pandas as pd
 import streamlit as st
 import joblib
-import sys
 sys.path.append('..')
 from src.inference import OHEDistractorRanker
 
-
-# Make sure the src/ folder is importable
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import inference as inf
 
@@ -36,7 +33,7 @@ st.set_page_config(
 )
 
 # ─────────────────────────────────────────────
-#  CUSTOM CSS  — Soft Pastel Aesthetic
+#  CUSTOM CSS
 # ─────────────────────────────────────────────
 st.markdown("""
 <style>
@@ -142,8 +139,6 @@ hr { border-color: #f0d5e8 !important; }
     border: none !important;
     border-radius: 50px !important;
 }
-
-/* ═══ Custom Cards ═══ */
 
 .page-hero {
     background: linear-gradient(135deg, rgba(244,167,185,0.25), rgba(201,184,232,0.25));
@@ -305,6 +300,18 @@ def load_models():
 
 
 # ─────────────────────────────────────────────
+#  EVAL RESULTS LOADER
+# ─────────────────────────────────────────────
+@st.cache_data(show_spinner=False, ttl=60)
+def load_eval_results():
+    try:
+        with open("data/processed/eval_results.json", "r") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+# ─────────────────────────────────────────────
 #  SIDEBAR
 # ─────────────────────────────────────────────
 with st.sidebar:
@@ -447,7 +454,6 @@ if screen == "📄  Article Input":
 
     flower_divider()
 
-    # Only show the loaded-row preview if the article still matches it
     if "_loaded_row" in st.session_state:
         loaded_article = st.session_state["_loaded_row"].get("article", "")
         if article_text.strip() == loaded_article.strip():
@@ -486,15 +492,10 @@ if screen == "📄  Article Input":
 
         if st.button("🚀 Generate Quiz", type="primary"):
 
-            # ── BUG FIX ──────────────────────────────────────────────────
-            # Clear the old RACE row if the user has changed the article text.
-            # Without this, pasting a new article would still generate the
-            # old dataset question instead of a fresh one.
             if "_loaded_row" in st.session_state:
                 loaded_article = st.session_state["_loaded_row"].get("article", "")
                 if article_text.strip() != loaded_article.strip():
                     del st.session_state["_loaded_row"]
-            # ─────────────────────────────────────────────────────────────
 
             if not st.session_state["models_loaded"]:
                 with st.spinner("🌸 Loading AI models for the first time…"):
@@ -515,12 +516,10 @@ if screen == "📄  Article Input":
             with st.spinner("✨ Generating question and extracting answer…"):
                 t0 = time.time()
                 if "_loaded_row" in st.session_state:
-                    # RACE sample — use real question + answer from the dataset
                     row            = st.session_state["_loaded_row"]
                     question       = row["question"]
                     correct_answer = row[row["answer"]]
                 else:
-                    # Custom article — generate fresh question + answer together
                     question, correct_answer = inf.generate_question_and_answer(article)
 
             with st.spinner("🎀 Generating distractors…"):
@@ -771,6 +770,7 @@ elif screen == "📊  Analytics":
     </div>
     """, unsafe_allow_html=True)
 
+    # ── Session metrics ──
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
                 color:#4a3f5c; margin-bottom:14px;'>📈 This Session</div>
@@ -801,35 +801,7 @@ elif screen == "📊  Analytics":
             mime="text/csv",
         )
 
-    flower_divider()
-
-    st.markdown("""
-    <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
-                color:#4a3f5c; margin-bottom:6px;'>🔬 Pre-computed Test-Set Metrics</div>
-    """, unsafe_allow_html=True)
-    st.caption("Run `python src/evaluate.py` to refresh these numbers.")
-
-    test_metrics = [
-        {"Model": "Logistic Regression", "4-Way Acc": "~45%", "Macro F1": "~0.42", "Precision": "~0.42", "Recall": "~0.42", "Type": "Supervised"},
-        {"Model": "SVM (calibrated)",    "4-Way Acc": "~46%", "Macro F1": "~0.43", "Precision": "~0.43", "Recall": "~0.43", "Type": "Supervised"},
-        {"Model": "Naive Bayes",         "4-Way Acc": "~35%", "Macro F1": "~0.33", "Precision": "~0.33", "Recall": "~0.33", "Type": "Supervised"},
-        {"Model": "Random Forest",       "4-Way Acc": "~40%", "Macro F1": "~0.38", "Precision": "~0.38", "Recall": "~0.38", "Type": "Supervised"},
-        {"Model": "K-Means",             "4-Way Acc": "N/A",  "Macro F1": "N/A",   "Precision": "Purity ~75%", "Recall": "Silhouette ~0.10", "Type": "Unsupervised"},
-        {"Model": "Label Spreading",     "4-Way Acc": "~38%", "Macro F1": "~0.36", "Precision": "~0.36", "Recall": "~0.36", "Type": "Semi-Supervised"},
-        {"Model": "Soft-Vote Ensemble",  "4-Way Acc": "~48%", "Macro F1": "~0.45", "Precision": "~0.45", "Recall": "~0.45", "Type": "Ensemble"},
-    ]
-    st.table(pd.DataFrame(test_metrics).fillna("—"))
-
-    st.markdown("""
-    <div style='background:var(--lav-soft); border-radius:12px; padding:14px 18px;
-                border-left:4px solid var(--lavender); font-size:0.88rem; color:#7b6e8a;'>
-        💡 <strong>Note:</strong> Traditional ML on RACE typically achieves 30–50% 4-way accuracy.
-        Unsupervised models (K-Means, GMM) do not produce 4-way accuracy — purity and silhouette
-        scores are reported instead. BERT achieves ~90% for reference.
-    </div>
-    """, unsafe_allow_html=True)
-
-    # ── Live session Model A confusion matrix ──
+    # ── Live session Model A metrics + confusion matrix ──
     if log:
         flower_divider()
         st.markdown("""
@@ -837,17 +809,11 @@ elif screen == "📊  Analytics":
                     color:#4a3f5c; margin-bottom:10px;'>🧮 Session — Model A Live Metrics</div>
         """, unsafe_allow_html=True)
 
-        y_true_sess = [1 if "Correct" in r["result"] else 0 for r in log]
-        y_pred_sess = y_true_sess   # user answer correctness IS the prediction outcome
-
-        n_tp = sum(1 for r in log if "Correct" in r["result"])
-        n_fp = sum(1 for r in log if "Wrong"   in r["result"])
-        n_fn = 0   # not applicable in single-answer setting
-        n_tn = 0
-
-        prec_s  = n_tp / max(n_tp + n_fp, 1)
-        rec_s   = 1.0 if n_tp > 0 else 0.0
-        f1_s    = 2 * prec_s * rec_s / max(prec_s + rec_s, 1e-9)
+        n_tp   = sum(1 for r in log if "Correct" in r["result"])
+        n_fp   = sum(1 for r in log if "Wrong"   in r["result"])
+        prec_s = n_tp / max(n_tp + n_fp, 1)
+        rec_s  = 1.0 if n_tp > 0 else 0.0
+        f1_s   = 2 * prec_s * rec_s / max(prec_s + rec_s, 1e-9)
 
         mc1, mc2, mc3 = st.columns(3)
         mc1.metric("Session Precision", f"{prec_s:.2%}")
@@ -857,15 +823,13 @@ elif screen == "📊  Analytics":
         st.markdown("**Confusion Matrix (last N session inferences)**")
         if len(log) >= 2:
             from sklearn.metrics import confusion_matrix as sk_cm
-            # build true vs model-predicted correctness from log
-            y_t = [1 if "Correct" in r["result"] else 0 for r in log]
-            # model confidence >= 0.5 treated as predicting correct
-            y_p = [1 if float(r["confidence"].strip('%'))/100 >= 0.5 else 0 for r in log]
+            y_t     = [1 if "Correct" in r["result"] else 0 for r in log]
+            y_p     = [1 if float(r["confidence"].strip('%')) / 100 >= 0.5 else 0 for r in log]
             cm_sess = sk_cm(y_t, y_p, labels=[1, 0])
             cm_df   = pd.DataFrame(
                 cm_sess,
                 index=["Actual Correct", "Actual Wrong"],
-                columns=["Predicted Correct", "Predicted Wrong"]
+                columns=["Predicted Correct", "Predicted Wrong"],
             )
             st.dataframe(cm_df, use_container_width=True)
         else:
@@ -873,27 +837,80 @@ elif screen == "📊  Analytics":
 
     flower_divider()
 
+    # ── Pre-computed test-set metrics from eval_results.json ──
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
-                color:#4a3f5c; margin-bottom:14px;'>🎯 Model B — Distractor &amp; Hint Generation</div>
+                color:#4a3f5c; margin-bottom:6px;'>🔬 Test-Set Metrics (from last evaluate.py run)</div>
     """, unsafe_allow_html=True)
+    st.caption("Run `python src/evaluate.py` to refresh these numbers.")
 
-    model_b_metrics = {
-        "Precision": "~0.15", "Recall": "~0.10", "F1": "~0.12",
-        "Accuracy (≥1 hit)": "~0.35", "Hint Ranker R²": "~0.30", "Hint Ranker RMSE": "~0.18",
-    }
-    mb_cols = st.columns(3)
-    for i, (k, v) in enumerate(model_b_metrics.items()):
-        mb_cols[i % 3].metric(k, v)
+    eval_data = load_eval_results()
 
-    st.caption(
-        "Low distractor precision is expected — generated distractors are noun phrases "
-        "from the passage while RACE gold distractors are full sentences. "
-        "The model still produces plausible wrong options."
-    )
+    if eval_data is None:
+        st.warning("⚠️ No evaluation results found. Run `python src/evaluate.py` first.")
+    else:
+        # Model A table
+        ma = eval_data.get("model_a", [])
+        if ma:
+            ma_df = pd.DataFrame(ma)
+            # keep only display columns that exist
+            display_cols = [c for c in ["Model","Type","4-Way Acc","Accuracy","F1","Precision","Recall"] if c in ma_df.columns]
+            ma_df = ma_df[display_cols].copy()
+            for col in ["4-Way Acc","Accuracy","F1","Precision","Recall"]:
+                if col in ma_df.columns:
+                    ma_df[col] = ma_df[col].apply(
+                        lambda x: f"{x:.4f}" if isinstance(x, float) else x)
+            st.table(ma_df)
+
+        # Unsupervised table
+        unsup = eval_data.get("unsupervised", [])
+        if unsup:
+            st.markdown("**Unsupervised / Semi-Supervised**")
+            st.table(pd.DataFrame(unsup))
+
+        st.markdown("""
+        <div style='background:var(--lav-soft); border-radius:12px; padding:14px 18px;
+                    border-left:4px solid var(--lavender); font-size:0.88rem; color:#7b6e8a;'>
+            💡 <strong>Note:</strong> Traditional ML on RACE typically achieves 30–50% 4-way accuracy.
+            SVM/NB/Ensemble collapse to majority-class prediction (75% binary acc, 0.43 F1).
+            LR and RF are the genuinely learning models. BERT achieves ~90% for reference.
+        </div>
+        """, unsafe_allow_html=True)
+
+        flower_divider()
+
+        # Model B metrics
+        mb = eval_data.get("model_b", {})
+        if mb:
+            st.markdown("""
+            <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
+                        color:#4a3f5c; margin-bottom:14px;'>🎯 Model B — Distractor &amp; Hint Generation</div>
+            """, unsafe_allow_html=True)
+
+            mb_display = {
+                "Distractor Precision": mb.get("precision"),
+                "Distractor Recall":    mb.get("recall"),
+                "Distractor F1":        mb.get("f1"),
+                "Ranker Accuracy":      mb.get("ranker_accuracy"),
+                "Hint Precision":       mb.get("hint_precision"),
+                "Hint Ranker R²":       mb.get("r2"),
+                "Hint Ranker RMSE":     mb.get("rmse"),
+                "Hint Ranker MAE":      mb.get("mae"),
+            }
+            mb_cols = st.columns(4)
+            for i, (k, v) in enumerate(mb_display.items()):
+                display_val = (f"{v:.4f}" if isinstance(v, float)
+                               else ("N/A" if v is None else str(v)))
+                mb_cols[i % 4].metric(k, display_val)
+
+            st.caption(
+                "Ranker Accuracy = fraction where top-ranked distractor is not the correct answer. "
+                "Hint Precision = fraction of generated hints overlapping gold answer sentence."
+            )
 
     flower_divider()
 
+    # ── Latency chart ──
     st.markdown("""
     <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
                 color:#4a3f5c; margin-bottom:10px;'>⏱ Inference Latency (ms)</div>
