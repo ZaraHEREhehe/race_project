@@ -597,7 +597,7 @@ def _build_question(sentence: str, answer: str, wh: str) -> str:
     return question
 
 
-
+'''
 def generate_question_and_answer(article: str) -> tuple:
     # generates high-quality (question, answer) pairs using ML ranker
     sents = sentences(article)
@@ -685,7 +685,141 @@ def generate_question_and_answer(article: str) -> tuple:
     
     # fallback: return first candidate if ranker fails
     return candidates[0] if candidates else ("What is the main idea?", "unknown")
+'''
 
+
+def generate_question_and_answer(article: str) -> tuple:
+    # generates high-quality Q&A by filtering for SIMPLE sentences first
+    sents = sentences(article)
+    if not sents:
+        return "What is the main idea of the passage?", "unknown"
+
+    # FILTER: only use sentences that are reasonably short and simple
+    # Complex 50+ word sentences are hard to turn into good questions
+    simple_sents = [s for s in sents if 8 <= len(s.split()) <= 30]
+    
+    if not simple_sents:
+        simple_sents = sents  # fallback to all sentences if none are simple enough
+    
+    # score by richness (proper nouns, content diversity)
+    def score_sent(s):
+        proper_count  = len(re.findall(r'\b[A-Z][a-z]{2,}\b', s))
+        content_count = len(set(tokenize(s)))
+        word_count    = len(s.split())
+        length_bonus  = 1 if 8 <= word_count <= 25 else 0  # prefer mid-length
+        return proper_count * 2.0 + content_count * 0.5 + length_bonus
+
+    ranked_sents = sorted(simple_sents, key=score_sent, reverse=True)
+
+    # collect candidate (question, answer) pairs
+    candidates = []
+    
+    for sent in ranked_sents[:5]:
+        answer = _extract_answer_phrase_smart(sent)
+        if not answer or len(answer) < 2:
+            continue
+        if answer.lower() in STOP_WORDS:
+            continue
+        if answer not in sent:
+            continue
+        
+        wh = _pick_wh_word(answer, sent)
+        question = _build_question_simple(sent, answer, wh)  # use new simpler builder
+        
+        if not question or len(question.split()) < 4:
+            continue
+        if not question.endswith('?'):
+            question += '?'
+        
+        candidates.append((question, answer))
+    
+    if not candidates:
+        return "What is the main idea of the passage?", "unknown"
+    
+    # rank candidates using the ranker
+    try:
+        q_ranker = _load("question_ranker", f"{MODEL_A_DIR}/question_ranker.pkl")
+        
+        best_question = None
+        best_answer = None
+        best_score = 0.0
+        
+        for question, answer in candidates:
+            q_words = set(tokenize(question))
+            art_words = set(tokenize(article))
+            ans_words = set(tokenize(answer))
+            
+            has_wh = any(w in question.lower() for w in ["who","what","where","when","why","how"])
+            has_verb = any(w in question.lower() for w in ["is","are","was","do","does","has","have","can","will","could","should"])
+            
+            q_feats = np.array([[
+                min(len(q_words) / 20.0, 1.0),
+                len(art_words & q_words) / max(len(q_words), 1),
+                len(ans_words & q_words) / max(len(q_words), 1),
+                1.0 if has_wh else 0.0,
+                1.0 if has_verb else 0.0,
+            ]], dtype=np.float32)
+            
+            score = q_ranker.predict_proba(q_feats)[:, 1][0]
+            
+            if score > best_score:
+                best_score = score
+                best_question = question
+                best_answer = answer
+        
+        if best_question:
+            return best_question, best_answer
+    
+    except Exception:
+        pass
+    
+    return candidates[0] if candidates else ("What is the main idea?", "unknown")
+
+
+def _build_question_simple(sentence: str, answer: str, wh: str) -> str:
+    # SIMPLER question builder — works better on short, clear sentences
+    
+    clean = sentence.rstrip('.!?').strip()
+    
+    # try to find the answer in the sentence
+    if answer not in clean:
+        # fallback: generic question
+        return f"{wh} {answer}?"
+    
+    # find position of answer
+    idx = clean.find(answer)
+    before = clean[:idx].strip()
+    after = clean[idx + len(answer):].strip()
+    
+    # STRATEGY 1: Simple subject-verb-object
+    # "Albert Einstein was a physicist" → "Who was a physicist?"
+    if before.lower() in ["is", "are", "was", "were", "be", "been"]:
+        return f"{wh} {before} {after}?"
+    
+    # STRATEGY 2: Answer at sentence start
+    # "[Answer] discovered something" → "What discovered something?"
+    if not before:
+        return f"{wh} {after}?"
+    
+    # STRATEGY 3: Normal case — just remove the answer and ask
+    # "Scientists discovered [X]" → "What did scientists discover?"
+    # Check if sentence has a verb before the answer
+    before_lower = before.lower()
+    
+    if any(v in before_lower for v in ["is", "are", "was", "were"]):
+        return f"{wh} {before} {after}?".strip() + "?"
+    
+    if any(v in before_lower for v in ["do", "does", "did", "have", "has", "had"]):
+        return f"{wh} {before} {after}?".strip() + "?"
+    
+    # STRATEGY 4: Just paste before + after
+    question = f"{wh} {before} {after}".strip()
+    
+    # cleanup
+    question = re.sub(r'\s+', ' ', question)
+    question = question.rstrip('.!?,;:') + '?'
+    
+    return question
 
 # Keep the old name as an alias so nothing else breaks
 def generate_question(article: str) -> str:

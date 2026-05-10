@@ -157,14 +157,25 @@ def run_preprocessing():
     print("=" * 60)
 
     # ── 1. Load from HuggingFace ───────────────────────────────────
-    print("\n[1/5] Loading RACE dataset from HuggingFace...")
+    # Load ALL data and do manual 80/10/10 split
     dataset = load_dataset("race", "all")
+    all_data = split_to_df(dataset["train"]) + split_to_df(dataset["validation"]) + split_to_df(dataset["test"])
+    # Combine all splits into one dataframe
+    all_df = pd.concat([split_to_df(dataset["train"]), 
+                        split_to_df(dataset["validation"]), 
+                        split_to_df(dataset["test"])], ignore_index=True)
 
-    # ── 2. Convert to DataFrames ───────────────────────────────────
-    print("[2/5] Converting splits to DataFrames...")
-    train_df = split_to_df(dataset["train"],      limit=TRAIN_LIMIT)
-    val_df   = split_to_df(dataset["validation"], limit=5_000)
-    test_df  = split_to_df(dataset["test"],       limit=5_000)
+    # Shuffle and split 80/10/10
+    all_df = all_df.sample(frac=1, random_state=42).reset_index(drop=True)
+    n_total = len(all_df)
+    n_train = int(0.80 * n_total)
+    n_val = int(0.10 * n_total)
+
+
+    # ── 2. Convert to Dataframes ───────────────────────────────────
+    train_df = all_df[:n_train]
+    val_df = all_df[n_train:n_train + n_val]
+    test_df = all_df[n_train + n_val:]
 
     # save raw CSVs for reference / EDA notebook
     train_df.to_csv(f"{DATA_RAW}/train.csv", index=False)
