@@ -261,6 +261,21 @@ def train_distractor_ml_ranker(train_df: pd.DataFrame):
     print(f"   Training Accuracy: {accuracy_score(y, y_pred):.4f}")
     print(f"   Training F1      : {f1_score(y, y_pred, average='macro'):.4f}")
 
+    cm = confusion_matrix(y, y_pred)
+    print(f"   Confusion Matrix (0=distractor, 1=correct):\n{cm}")
+    
+    # Distractor ranker accuracy: top-ranked option per question is NOT correct answer
+    correct_count = 0
+    total_count   = 0
+    for i in range(0, len(X), 4):
+        group_scores = model.predict_proba(X[i:i+4])[:, 0]  # prob of being distractor
+        group_labels = y[i:i+4]
+        top_idx      = np.argmax(group_scores)
+        if group_labels[top_idx] == 0:   # top pick is a distractor (not correct)
+            correct_count += 1
+        total_count += 1
+    print(f"   Distractor Ranker Accuracy: {correct_count/max(total_count,1):.4f}")
+   
     joblib.dump(model, f"{MODEL_DIR}/distractor_ranker.pkl")
     print(f"   💾 Saved → {MODEL_DIR}/distractor_ranker.pkl")
     return model

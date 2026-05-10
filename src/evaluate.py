@@ -27,11 +27,18 @@ from sklearn.metrics import (
     mean_squared_error, r2_score, mean_absolute_error,
 )
 
+import nltk
+nltk.download('wordnet', quiet=True)
+nltk.download('omw-1.4', quiet=True)
+
 # NLP generation metrics
 from nltk.translate.bleu_score import sentence_bleu, SmoothingFunction
 from nltk.translate.meteor_score import meteor_score
 from rouge_score import rouge_scorer
-from inference import generate_question_and_answer, generate_distractors, generate_hints, OHEDistractorRanker
+from inference import generate_question_and_answer, generate_distractors, generate_hints, OHEDistractorRanker, tokenize
+
+
+
 
 DATA_PROC   = "data/processed"
 MODEL_A_DIR = "models/model_a/traditional"
@@ -182,6 +189,25 @@ def evaluate_model_a_classification(X_test, y_test, q_ids):
         print(f"  {r['Model']:<25} {r.get('4-Way Acc',0):>7.4f} "
               f"{r['Accuracy']:>7.4f} {r['F1']:>7.4f} "
               f"{r['Precision']:>7.4f} {r['Recall']:>7.4f}")
+        
+
+    # Unsupervised vs Supervised comparison
+    print("\n  ── Unsupervised / Semi-Supervised vs Supervised Comparison ──")
+    print(f"  {'Model':<30} {'Metric':<20} {'Value':>8}")
+    print(f"  {'-'*30} {'-'*20} {'-'*8}")
+    for r in results_table:
+        print(f"  {r['Model']:<30} {'4-Way Accuracy':<20} {r.get('4-Way Acc',0):>8.4f}")
+    # Unsupervised metrics (loaded from saved evaluation if available)
+    unsup_rows = [
+        ("K-Means (unsup.)",   "Cluster Purity",  "see training log"),
+        ("K-Means (unsup.)",   "Silhouette Score", "see training log"),
+        ("GMM (soft cluster)", "Cluster Purity",  "see training log"),
+        ("Label Spreading",    "Semi-Sup F1",     "see training log"),
+    ]
+    for name, metric, val in unsup_rows:
+        print(f"  {name:<30} {metric:<20} {val:>8}")
+    print("  Note: Unsupervised models cannot produce 4-way accuracy directly.")
+    print("        Compare purity/silhouette from training log against supervised F1 above.")
 
     return results_table
 
@@ -294,6 +320,42 @@ def evaluate_model_b_classification(test_df: pd.DataFrame, n_eval: int = 300):
     print(f"     F1                     : {f1:.4f}")
     print(f"     Accuracy (≥1 hit)      : {acc:.4f}")
 
+# Distractor ranker accuracy (top-ranked is NOT correct answer)
+    try:
+        dist_ranker = joblib.load(f"{MODEL_B_DIR}/distractor_ranker.pkl")
+        from model_b_train import build_distractor_features
+        correct_count = 0
+        total_count   = 0
+        y_dist_true, y_dist_pred = [], []
+        for _, row in test_df.head(n_eval).iterrows():
+            correct_key    = row["answer"]
+            correct_answer = row[correct_key]
+            feats, labels  = [], []
+            for k in ["A","B","C","D"]:
+                f = build_distractor_features(row["article"], row["question"],
+                                              row[k], correct_answer)
+                feats.append(f)
+                labels.append(0 if k != correct_key else 1)
+            X_d   = np.array(feats, dtype=np.float32)
+            preds = dist_ranker.predict(X_d)
+            y_dist_true.extend(labels)
+            y_dist_pred.extend(preds.tolist())
+            # top-ranked distractor should NOT be the correct answer
+            scores    = dist_ranker.predict_proba(X_d)[:, 0]  # prob of being distractor
+            top_idx   = np.argmax(scores)
+            top_label = labels[top_idx]
+            if top_label == 0:   # top pick is indeed a distractor (not correct answer)
+                correct_count += 1
+            total_count += 1
+
+        ranker_acc = correct_count / max(total_count, 1)
+        print(f"   Distractor Ranker Accuracy : {ranker_acc:.4f}")
+        cm_dist = confusion_matrix(y_dist_true, y_dist_pred)
+        print(f"   Distractor Ranker Confusion Matrix:\n{cm_dist}")
+    except Exception as e:
+        print(f"  ⚠  Distractor ranker accuracy skipped: {e}")
+
+
     # R² for regression-style hint scorer
     try:
         import re as _re
@@ -334,6 +396,24 @@ def evaluate_model_b_classification(test_df: pd.DataFrame, n_eval: int = 300):
         print(f"     MAE                    : {mae:.4f}")
     except Exception as e:
         print(f"  ⚠  Hint ranker evaluation skipped: {e}")
+
+    # Hint Precision (fraction of top-K hints overlapping gold key sentence)
+    try:
+        hint_prec_scores = []
+        for _, row in test_df.head(200).iterrows():
+            article  = row["article"]
+            question = row["question"]
+            correct  = row[row["answer"]]
+            ans_words = set(tokenize(correct))
+            
+            hints = generate_hints(article, question, n_hints=3)
+            hits  = sum(1 for h in hints if ans_words & set(tokenize(h)))
+            hint_prec_scores.append(hits / max(len(hints), 1))
+        
+        hint_prec = np.mean(hint_prec_scores)
+        print(f"\n  Hint Extraction Precision : {hint_prec:.4f}")
+    except Exception as e:
+        print(f"  ⚠  Hint precision skipped: {e}")
 
     return {"precision": prec, "recall": rec, "f1": f1, "accuracy": acc}
 

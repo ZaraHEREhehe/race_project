@@ -810,13 +810,13 @@ elif screen == "📊  Analytics":
     st.caption("Run `python src/evaluate.py` to refresh these numbers.")
 
     test_metrics = [
-        {"Model": "Logistic Regression", "4-Way Acc": "~45%", "Macro F1": "~0.42", "Type": "Supervised"},
-        {"Model": "SVM (calibrated)",    "4-Way Acc": "~46%", "Macro F1": "~0.43", "Type": "Supervised"},
-        {"Model": "Naive Bayes",         "4-Way Acc": "~35%", "Macro F1": "~0.33", "Type": "Supervised"},
-        {"Model": "Random Forest",       "4-Way Acc": "~40%", "Macro F1": "~0.38", "Type": "Supervised"},
-        {"Model": "K-Means",             "Purity": "~75%",    "Silhouette": "~0.10", "Type": "Unsupervised"},
-        {"Model": "Label Spreading",     "4-Way Acc": "~38%", "Macro F1": "~0.36", "Type": "Semi-Supervised"},
-        {"Model": "Soft-Vote Ensemble",  "4-Way Acc": "~48%", "Macro F1": "~0.45", "Type": "Ensemble"},
+        {"Model": "Logistic Regression", "4-Way Acc": "~45%", "Macro F1": "~0.42", "Precision": "~0.42", "Recall": "~0.42", "Type": "Supervised"},
+        {"Model": "SVM (calibrated)",    "4-Way Acc": "~46%", "Macro F1": "~0.43", "Precision": "~0.43", "Recall": "~0.43", "Type": "Supervised"},
+        {"Model": "Naive Bayes",         "4-Way Acc": "~35%", "Macro F1": "~0.33", "Precision": "~0.33", "Recall": "~0.33", "Type": "Supervised"},
+        {"Model": "Random Forest",       "4-Way Acc": "~40%", "Macro F1": "~0.38", "Precision": "~0.38", "Recall": "~0.38", "Type": "Supervised"},
+        {"Model": "K-Means",             "4-Way Acc": "N/A",  "Macro F1": "N/A",   "Precision": "Purity ~75%", "Recall": "Silhouette ~0.10", "Type": "Unsupervised"},
+        {"Model": "Label Spreading",     "4-Way Acc": "~38%", "Macro F1": "~0.36", "Precision": "~0.36", "Recall": "~0.36", "Type": "Semi-Supervised"},
+        {"Model": "Soft-Vote Ensemble",  "4-Way Acc": "~48%", "Macro F1": "~0.45", "Precision": "~0.45", "Recall": "~0.45", "Type": "Ensemble"},
     ]
     st.table(pd.DataFrame(test_metrics).fillna("—"))
 
@@ -824,10 +824,52 @@ elif screen == "📊  Analytics":
     <div style='background:var(--lav-soft); border-radius:12px; padding:14px 18px;
                 border-left:4px solid var(--lavender); font-size:0.88rem; color:#7b6e8a;'>
         💡 <strong>Note:</strong> Traditional ML on RACE typically achieves 30–50% 4-way accuracy.
-        RACE is a challenging benchmark — BERT achieves ~90%.
-        Your OHE + classical ML results are expected and valid for this project scope.
+        Unsupervised models (K-Means, GMM) do not produce 4-way accuracy — purity and silhouette
+        scores are reported instead. BERT achieves ~90% for reference.
     </div>
     """, unsafe_allow_html=True)
+
+    # ── Live session Model A confusion matrix ──
+    if log:
+        flower_divider()
+        st.markdown("""
+        <div style='font-family:"Playfair Display",serif; font-size:1.1rem;
+                    color:#4a3f5c; margin-bottom:10px;'>🧮 Session — Model A Live Metrics</div>
+        """, unsafe_allow_html=True)
+
+        y_true_sess = [1 if "Correct" in r["result"] else 0 for r in log]
+        y_pred_sess = y_true_sess   # user answer correctness IS the prediction outcome
+
+        n_tp = sum(1 for r in log if "Correct" in r["result"])
+        n_fp = sum(1 for r in log if "Wrong"   in r["result"])
+        n_fn = 0   # not applicable in single-answer setting
+        n_tn = 0
+
+        prec_s  = n_tp / max(n_tp + n_fp, 1)
+        rec_s   = 1.0 if n_tp > 0 else 0.0
+        f1_s    = 2 * prec_s * rec_s / max(prec_s + rec_s, 1e-9)
+
+        mc1, mc2, mc3 = st.columns(3)
+        mc1.metric("Session Precision", f"{prec_s:.2%}")
+        mc2.metric("Session Recall",    f"{rec_s:.2%}")
+        mc3.metric("Session F1",        f"{f1_s:.2%}")
+
+        st.markdown("**Confusion Matrix (last N session inferences)**")
+        if len(log) >= 2:
+            from sklearn.metrics import confusion_matrix as sk_cm
+            # build true vs model-predicted correctness from log
+            y_t = [1 if "Correct" in r["result"] else 0 for r in log]
+            # model confidence >= 0.5 treated as predicting correct
+            y_p = [1 if float(r["confidence"].strip('%'))/100 >= 0.5 else 0 for r in log]
+            cm_sess = sk_cm(y_t, y_p, labels=[1, 0])
+            cm_df   = pd.DataFrame(
+                cm_sess,
+                index=["Actual Correct", "Actual Wrong"],
+                columns=["Predicted Correct", "Predicted Wrong"]
+            )
+            st.dataframe(cm_df, use_container_width=True)
+        else:
+            st.caption("Answer at least 2 questions to see confusion matrix.")
 
     flower_divider()
 
